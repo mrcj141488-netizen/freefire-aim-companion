@@ -1,0 +1,7 @@
+build/
+dist/
+DerivedData/
+gh_login.*.log
+*.xcuserstate
+xcuserdata/
+.DS_Store
