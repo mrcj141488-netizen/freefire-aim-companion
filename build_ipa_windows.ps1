@@ -23,7 +23,7 @@ if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
     }
 }
 
-gh auth status *> $null
+cmd /c "gh auth status >nul 2>nul"
 if ($LASTEXITCODE -ne 0) {
     Write-Host "Log in to GitHub in the browser..."
     gh auth login --hostname github.com --git-protocol https --web
@@ -32,7 +32,7 @@ if ($LASTEXITCODE -ne 0) {
     }
 }
 
-gh auth setup-git *> $null
+cmd /c "gh auth setup-git >nul 2>nul"
 
 $owner = (gh api user --jq .login).Trim()
 $fullRepo = "$owner/$RepoName"
@@ -57,16 +57,24 @@ if ($status) {
     git commit -m "Build aim companion" | Out-Null
 }
 
-gh repo view $fullRepo *> $null
-if ($LASTEXITCODE -ne 0) {
+cmd /c "gh repo view $fullRepo >nul 2>nul"
+$repoExists = ($LASTEXITCODE -eq 0)
+
+if (-not $repoExists) {
     Write-Host "Creating GitHub repo $fullRepo and pushing..."
     gh repo create $RepoName "--$Visibility" --source=. --remote=origin --push
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not create or push repository $fullRepo."
+    }
 } else {
     if (-not (git remote)) {
         git remote add origin "https://github.com/$fullRepo.git"
     }
     Write-Host "Pushing to $fullRepo..."
     git push -u origin HEAD
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not push to $fullRepo."
+    }
 }
 
 Write-Host "Waiting for GitHub Actions (macOS runner) to start..."
