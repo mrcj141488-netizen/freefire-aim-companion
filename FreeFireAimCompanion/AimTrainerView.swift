@@ -308,8 +308,11 @@ struct AimTrainerView: View {
         let radius = headDiameter / 2
         let point = resolvedCrosshair(in: size)
 
-        let dx = point.x - center.x
-        let dy = point.y - center.y
+        // Hitbox of the head sits slightly lower than the visual: aiming at the
+        // lower head / upper neck registers as a headshot.
+        let headHitCenter = CGPoint(x: center.x, y: center.y + 8)
+        let dx = point.x - headHitCenter.x
+        let dy = point.y - headHitCenter.y
         let distanceSquared = dx * dx + dy * dy
 
         shots += 1
