@@ -260,6 +260,46 @@ static CCCryptorStatus my_CCCrypt(CCOperation op, CCAlgorithm alg, CCOptions opt
     return orig_CCCrypt(op, alg, options, key, keyLength, iv, dataIn, dataInLength, dataOut, dataOutAvailable, dataOutMoved);
 }
 
+static CCCryptorStatus (*orig_Create)(CCOperation, CCAlgorithm, CCOptions, const void *, size_t, const void *, CCCryptorRef *) = NULL;
+static CCCryptorStatus my_Create(CCOperation op, CCAlgorithm alg, CCOptions options, const void *key, size_t keyLength, const void *iv, CCCryptorRef *ref) {
+    static int cnt = 0;
+    if (cnt < 30) {
+        cnt++;
+        char khex[40] = {0}, ihex[40] = {0};
+        if (key) for (size_t i = 0; i < keyLength && i < 16; i++) snprintf(khex + i * 2, 3, "%02x", ((const uint8_t *)key)[i]);
+        if (iv) for (int i = 0; i < 16; i++) snprintf(ihex + i * 2, 3, "%02x", ((const uint8_t *)iv)[i]);
+        fflog([NSString stringWithFormat:@"CRYPTORCREATE op=%d alg=%u opt=%u key=%s iv=%s", (int)op, (unsigned)alg, (unsigned)options, khex, ihex]);
+    }
+    if (!orig_Create) orig_Create = (typeof(orig_Create))dlsym(RTLD_DEFAULT, "CCCryptorCreate");
+    if (!orig_Create) return kCCParamError;
+    return orig_Create(op, alg, options, key, keyLength, iv, ref);
+}
+static CCCryptorStatus (*orig_CreateMode)(CCOperation, CCMode, CCAlgorithm, CCPadding, const void *, const void *, size_t, const void *, size_t, int, CCModeOptions, CCCryptorRef *) = NULL;
+static CCCryptorStatus my_CreateMode(CCOperation op, CCMode mode, CCAlgorithm alg, CCPadding padding, const void *iv, const void *key, size_t keyLength, const void *tweak, size_t tweakLength, int numRounds, CCModeOptions options, CCCryptorRef *ref) {
+    static int cnt = 0;
+    if (cnt < 30) {
+        cnt++;
+        char khex[40] = {0}, ihex[40] = {0};
+        if (key) for (size_t i = 0; i < keyLength && i < 16; i++) snprintf(khex + i * 2, 3, "%02x", ((const uint8_t *)key)[i]);
+        if (iv) for (int i = 0; i < 16; i++) snprintf(ihex + i * 2, 3, "%02x", ((const uint8_t *)iv)[i]);
+        fflog([NSString stringWithFormat:@"CRYPTORMODE op=%d mode=%u alg=%u pad=%u key=%s iv=%s", (int)op, (unsigned)mode, (unsigned)alg, (unsigned)padding, khex, ihex]);
+    }
+    if (!orig_CreateMode) orig_CreateMode = (typeof(orig_CreateMode))dlsym(RTLD_DEFAULT, "CCCryptorCreateWithMode");
+    if (!orig_CreateMode) return kCCParamError;
+    return orig_CreateMode(op, mode, alg, padding, iv, key, keyLength, tweak, tweakLength, numRounds, options, ref);
+}
+static CCCryptorStatus (*orig_Update)(CCCryptorRef, const void *, size_t, void *, size_t, size_t *) = NULL;
+static CCCryptorStatus my_Update(CCCryptorRef ref, const void *dataIn, size_t dataInLength, void *dataOut, size_t dataOutAvailable, size_t *dataOutMoved) {
+    static int cnt = 0;
+    if (cnt < 60 && dataInLength >= 300) {
+        cnt++;
+        fflog([NSString stringWithFormat:@"CRYPTORUPDATE ref=%p inlen=%zu", ref, dataInLength]);
+    }
+    if (!orig_Update) orig_Update = (typeof(orig_Update))dlsym(RTLD_DEFAULT, "CCCryptorUpdate");
+    if (!orig_Update) return kCCParamError;
+    return orig_Update(ref, dataIn, dataInLength, dataOut, dataOutAvailable, dataOutMoved);
+}
+
 static BOOL ff_should_fake(NSURLRequest *req) {
     NSURL *u = req.URL;
     NSString *host = u.host.lowercaseString;
@@ -508,8 +548,11 @@ static void setup_swizzles(void) {
         struct rebinding rb[] = {
             {"connect", (void *)my_connect, (void **)&orig_connect},
             {"CCCrypt", (void *)my_CCCrypt, (void **)&orig_CCCrypt},
+            {"CCCryptorCreate", (void *)my_Create, (void **)&orig_Create},
+            {"CCCryptorCreateWithMode", (void *)my_CreateMode, (void **)&orig_CreateMode},
+            {"CCCryptorUpdate", (void *)my_Update, (void **)&orig_Update},
         };
-        int brc = rebind_symbols(rb, 2);
+        int brc = rebind_symbols(rb, 5);
         fflog([NSString stringWithFormat:@"fishhook rc=%d", brc]);
         Class js = [NSJSONSerialization class];
         ff_swizzle(js, @selector(dataWithJSONObject:options:error:), @selector(ff_dataWithJSONObject:options:error:), YES);
