@@ -212,6 +212,19 @@ static BOOL ff_should_fake(NSURLRequest *req) {
 - (NSUInteger)countOfBytesExpectedToReceive { return 0; }
 - (void)suspend {}
 - (void)cancel {}
+- (void)ff_setCompletion:(void (^)(NSData *, NSURLResponse *, NSError *))completion {
+    if (completion && ![self ff_isFakeMarked]) {
+        objc_setAssociatedObject(self, "ff_completion", [completion copy], OBJC_ASSOCIATION_COPY_NONATOMIC);
+        objc_setAssociatedObject(self, "ff_fake_mark", @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+- (void)ff_setCompletionForce:(void (^)(NSData *, NSURLResponse *, NSError *))completion {
+    if (completion) objc_setAssociatedObject(self, "ff_completion", [completion copy], OBJC_ASSOCIATION_COPY_NONATOMIC);
+}
+- (BOOL)ff_isFakeMarked { return objc_getAssociatedObject(self, "ff_fake_mark") != nil; }
+- (void)ff_setRawCompletion:(void (^)(NSData *, NSURLResponse *, NSError *))completion {
+    objc_setAssociatedObject(self, "ff_completion", completion, OBJC_ASSOCIATION_COPY_NONATOMIC);
+}
 - (void)resume {
     NSURLSession *session = [self ff_session];
     NSURLRequest *req = [self ff_request];
@@ -220,6 +233,12 @@ static BOOL ff_should_fake(NSURLRequest *req) {
     void (^work)(void) = ^{
         NSHTTPURLResponse *resp = [[NSHTTPURLResponse alloc] initWithURL:req.URL statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{@"Content-Length": @"0", @"Content-Type": @"application/octet-stream"}];
         objc_setAssociatedObject(strongSelf, "ff_response", resp, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        void (^completion)(NSData *, NSURLResponse *, NSError *) = objc_getAssociatedObject(strongSelf, "ff_completion");
+        if (completion) {
+            fflog([NSString stringWithFormat:@"FAKE completionHandler %@", req.URL.absoluteString]);
+            completion([NSData data], resp, nil);
+            return;
+        }
         id delegate = session.delegate;
         fflog([NSString stringWithFormat:@"FAKE complete %@ delegate=%@", req.URL.absoluteString, delegate ? NSStringFromClass([delegate class]) : @"nil"]);
         SEL selResp = @selector(URLSession:dataTask:didReceiveResponse:completionHandler:);
@@ -310,6 +329,12 @@ static void ff_log_request(NSURLRequest *req, NSString *where) {
 
 @implementation NSURLSession (FFLog)
 - (NSURLSessionDataTask *)ff_dataTaskWithRequest:(NSURLRequest *)request completionHandler:(void (^)(NSData *, NSURLResponse *, NSError *))completionHandler {
+    if (ff_should_fake(request)) {
+        fflog([NSString stringWithFormat:@"INTERCEPT(completion) %@", request.URL.absoluteString]);
+        FFFakeTask *t = (FFFakeTask *)ff_make_fake_task(self, request);
+        objc_setAssociatedObject(t, "ff_completion", [completionHandler copy], OBJC_ASSOCIATION_COPY_NONATOMIC);
+        return t;
+    }
     ff_log_request(request, @"dataTask");
     return [self ff_dataTaskWithRequest:request completionHandler:completionHandler];
 }
