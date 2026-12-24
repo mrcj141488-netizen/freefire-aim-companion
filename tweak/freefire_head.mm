@@ -14,6 +14,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <pthread.h>
+#include <sys/mman.h>
 #include <dispatch/dispatch.h>
 #include <mach/mach.h>
 
@@ -34,6 +35,10 @@ static void *(*p_type_get_object)(void *);
 static int32_t (*p_array_length)(void *);
 static int32_t (*p_string_length)(void *);
 static uint16_t *(*p_string_chars)(void *);
+static void *(*p_class_get_methods)(void *, void **);
+static const char *(*p_method_get_name)(const void *);
+static int32_t (*p_method_get_param_count)(const void *);
+static void (*p_runtime_class_init)(void *);
 
 static void *g_objectCls = nullptr;
 static void *g_capsuleCls = nullptr;
@@ -64,6 +69,10 @@ static bool resolve_api(void) {
         p_array_length = (typeof(p_array_length))dlsym(g_unity, "il2cpp_array_length");
         p_string_length = (typeof(p_string_length))dlsym(g_unity, "il2cpp_string_length");
         p_string_chars = (typeof(p_string_chars))dlsym(g_unity, "il2cpp_string_chars");
+        p_class_get_methods = (typeof(p_class_get_methods))dlsym(g_unity, "il2cpp_class_get_methods");
+        p_method_get_name = (typeof(p_method_get_name))dlsym(g_unity, "il2cpp_method_get_name");
+        p_method_get_param_count = (typeof(p_method_get_param_count))dlsym(g_unity, "il2cpp_method_get_param_count");
+        p_runtime_class_init = (typeof(p_runtime_class_init))dlsym(g_unity, "il2cpp_runtime_class_init");
     }
     return p_domain_get && p_thread_attach && p_class_from_name && p_domain_get_assemblies &&
            p_assembly_get_image && p_image_get_name && p_class_get_method_from_name &&
@@ -157,11 +166,128 @@ static void apply_once(void) {
     }
 }
 
+static void *g_rmtCls = nullptr;
+static void *g_orig_TF = nullptr;
+static void *g_orig_TB = nullptr;
+
+static NSString *ff_hexstr(const uint8_t *b, size_t n) {
+    static const char *hx = "0123456789abcdef";
+    char *tmp = (char *)malloc(n * 2 + 1);
+    if (!tmp) return @"?";
+    for (size_t i = 0; i < n; i++) { tmp[i * 2] = hx[b[i] >> 4]; tmp[i * 2 + 1] = hx[b[i] & 15]; }
+    tmp[n * 2] = 0;
+    NSString *s = [NSString stringWithUTF8String:tmp];
+    free(tmp);
+    return s;
+}
+
+static void ff_dump_arr(NSString *tag, void *arr, int32_t off, int32_t cnt) {
+    if (!arr) return;
+    int32_t len = *(int32_t *)((uint8_t *)arr + 0x18);
+    uint8_t *p = (uint8_t *)arr + 0x20;
+    if (len <= 0 || len > 0x100000) return;
+    if (off < 0 || cnt <= 0 || off + cnt > len) { off = 0; cnt = len; }
+    if (cnt > 2200) cnt = 2200;
+    if (cnt >= 160) {
+        int32_t pos = 0;
+        while (pos < cnt) {
+            int32_t chunk = cnt - pos > 220 ? 220 : cnt - pos;
+            fflog([NSString stringWithFormat:@"%@[%d+%d/%d] %@", tag, pos, chunk, len, ff_hexstr(p + off + pos, (size_t)chunk)]);
+            pos += chunk;
+        }
+    } else {
+        fflog([NSString stringWithFormat:@"%@ n=%d %@", tag, cnt, ff_hexstr(p + off, (size_t)cnt)]);
+    }
+}
+
+static void *ff_hook_TF(void *self, void *inputBuffer, int32_t inputOffset, int32_t inputCount, void *method) {
+    static int nlog = 0;
+    BOOL doLog = (nlog < 80);
+    int id = 0;
+    if (doLog) {
+        id = ++nlog;
+        @autoreleasepool {
+            if (id == 1) fflog(@"MGHOOK TransformFinalBlock FIRED");
+            ff_dump_arr([NSString stringWithFormat:@"MGTF in#%d", id], inputBuffer, inputOffset, inputCount);
+        }
+    }
+    typedef void *(*fn_t)(void *, void *, int32_t, int32_t, void *);
+    if (!g_orig_TF) return nullptr;
+    void *out = ((fn_t)g_orig_TF)(self, inputBuffer, inputOffset, inputCount, method);
+    if (doLog && out) {
+        @autoreleasepool {
+            int32_t olen = *(int32_t *)((uint8_t *)out + 0x18);
+            ff_dump_arr([NSString stringWithFormat:@"MGTF out#%d", id], out, 0, olen);
+        }
+    }
+    return out;
+}
+
+static int32_t ff_hook_TB(void *self, void *inputBuffer, int32_t inputOffset, int32_t inputCount, void *outputBuffer, int32_t outputOffset, void *method) {
+    static int nlog = 0;
+    BOOL doLog = (nlog < 80);
+    int id = 0;
+    if (doLog) {
+        id = ++nlog;
+        @autoreleasepool {
+            if (id == 1) fflog(@"MGHOOK TransformBlock FIRED");
+            ff_dump_arr([NSString stringWithFormat:@"MGTB in#%d", id], inputBuffer, inputOffset, inputCount);
+        }
+    }
+    typedef int32_t (*fn_t)(void *, void *, int32_t, int32_t, void *, int32_t, void *);
+    if (!g_orig_TB) return 0;
+    int32_t r = ((fn_t)g_orig_TB)(self, inputBuffer, inputOffset, inputCount, outputBuffer, outputOffset, method);
+    return r;
+}
+
+static size_t ff_patch_slot(void *cls, void *mi, void *hook, void **origOut, const char *name) {
+    if (!cls || !mi || !hook || !p_method_get_name) return 0;
+    void *mp = *(void **)mi;
+    void *vmp = *(void **)((uint8_t *)mi + 8);
+    size_t found = 0;
+    for (uintptr_t off = 0x100; off < 0x500; off += 8) {
+        void **w = (void **)((uint8_t *)cls + off);
+        if (w[1] == mi && (w[0] == mp || w[0] == vmp)) {
+            uintptr_t page = (uintptr_t)w & ~(uintptr_t)0x3fff;
+            int rc = mprotect((void *)page, 0x8000, PROT_READ | PROT_WRITE);
+            fflog([NSString stringWithFormat:@"MGHOOK patch %s off=0x%lx w0=%p w1=%p mprotect=%d", name, (unsigned long)off, w[0], w[1], rc]);
+            if (origOut) *origOut = w[0];
+            w[0] = hook;
+            __builtin___clear_cache((char *)w, (char *)w + 16);
+            found = off;
+        }
+    }
+    return found;
+}
+
+static void ff_install_crypto_hooks(void) {
+    g_rmtCls = find_class("mscorlib.dll", "System.Security.Cryptography", "RijndaelManagedTransform");
+    if (!g_rmtCls) g_rmtCls = find_class("mscorlib", "System.Security.Cryptography", "RijndaelManagedTransform");
+    fflog([NSString stringWithFormat:@"MGHOOK cls=%p", g_rmtCls]);
+    if (!g_rmtCls) return;
+    if (p_runtime_class_init) p_runtime_class_init(g_rmtCls);
+    if (!p_class_get_methods || !p_method_get_name || !p_method_get_param_count) return;
+    void *iter = nullptr, *m = nullptr;
+    void *miTF = nullptr, *miTB = nullptr;
+    while ((m = p_class_get_methods(g_rmtCls, &iter))) {
+        const char *nm = p_method_get_name(m);
+        if (!nm) continue;
+        int32_t pc = p_method_get_param_count(m);
+        if (!strcmp(nm, "TransformFinalBlock") && pc == 3) miTF = m;
+        if (!strcmp(nm, "TransformBlock") && pc == 5) miTB = m;
+    }
+    fflog([NSString stringWithFormat:@"MGHOOK miTF=%p miTB=%p", miTF, miTB]);
+    size_t a = ff_patch_slot(g_rmtCls, miTF, (void *)&ff_hook_TF, &g_orig_TF, "TransformFinalBlock");
+    size_t b = ff_patch_slot(g_rmtCls, miTB, (void *)&ff_hook_TB, &g_orig_TB, "TransformBlock");
+    fflog([NSString stringWithFormat:@"MGHOOK patched TF=%lu TB=%lu origTF=%p origTB=%p", (unsigned long)a, (unsigned long)b, g_orig_TF, g_orig_TB]);
+}
+
 static void *init_thread(void *) {
     sleep(6);
     while (!resolve_api()) usleep(200000);
     void *domain = p_domain_get();
     if (domain && p_thread_attach) p_thread_attach(domain);
+    ff_install_crypto_hooks();
 
     g_objectCls = find_class("UnityEngine.CoreModule.dll", "UnityEngine", "Object");
     if (!g_objectCls) g_objectCls = find_class("UnityEngine.dll", "UnityEngine", "Object");
@@ -232,14 +358,32 @@ static int (*orig_connect)(int, const struct sockaddr *, socklen_t) = NULL;
 static int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
     if (addr && addr->sa_family == AF_INET) {
         const struct sockaddr_in *sin = (const struct sockaddr_in *)addr;
-        uint32_t ip = ntohl(sin->sin_addr.s_addr);
+        uint32_t iph = ntohl(sin->sin_addr.s_addr);
         uint16_t port = ntohs(sin->sin_port);
-        if (port == 443 && ((ip >> 24) == 202) && (((ip >> 16) & 0xff) == 81) && (((ip >> 8) & 0xff) == 96)) {
-            char buf[64];
-            inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf));
-            fflog([NSString stringWithFormat:@"BLOCKED connect %s:%d", buf, port]);
-            ff_log_stack(@"blocked connect");
+        void *ra = __builtin_return_address(0);
+        Dl_info di;
+        const char *img = "?";
+        const char *base = "?";
+        uintptr_t off = 0;
+        if (ra && dladdr(ra, &di) && di.dli_fbase) {
+            img = di.dli_fname ? di.dli_fname : "?";
+            const char *sl = strrchr(img, '/');
+            base = sl ? sl + 1 : img;
+            off = (uintptr_t)ra - (uintptr_t)di.dli_fbase;
+        }
+        BOOL fromFG = (strstr(img, "UnityFramework") != NULL) && (off >= 0x923c07c && off <= 0x923c200);
+        char buf[64];
+        inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf));
+        if (fromFG) {
+            fflog([NSString stringWithFormat:@"BLOCKED FGconnect %s:%d via %@+0x%lx", buf, port, [NSString stringWithUTF8String:base], (unsigned long)off]);
             return -1;
+        }
+        if ((iph >> 16) == 0xCA51 && port == 443) {
+            static uint32_t seen[32];
+            static int nseen = 0;
+            BOOL dup = NO;
+            for (int i = 0; i < nseen; i++) if (seen[i] == iph) dup = YES;
+            if (!dup && nseen < 32) { seen[nseen++] = iph; fflog([NSString stringWithFormat:@"CONN allow %s:%d via %@+0x%lx", buf, port, [NSString stringWithUTF8String:base], (unsigned long)off]); }
         }
     }
     if (!orig_connect) orig_connect = (typeof(orig_connect))dlsym(RTLD_DEFAULT, "connect");
@@ -489,9 +633,6 @@ static void ff_log_request(NSURLRequest *req, NSString *where) {
         NSString *u = self.URL.absoluteString ?: @"";
         if (body.length > 0 && (self.URL == nil || [s containsString:@"nModify"] || [s containsString:@"dataReport"] || body.length > 200)) {
             fflog([NSString stringWithFormat:@"BODY %@ len=%lu %@", self.URL.absoluteString ?: @"?", (unsigned long)body.length, s]);
-        }
-        if ([u containsString:@"MajorLogin"] || [u containsString:@"MajorRegister"] || [u containsString:@"GetLoginData"] || [u containsString:@"CheckHackBehavior"] || [u containsString:@"GetReportAndPenalty"]) {
-            ff_heap_scan(self.URL.path ?: @"?");
         }
     } @catch (NSException *e) {}
     [self ff_setHTTPBody:body];
