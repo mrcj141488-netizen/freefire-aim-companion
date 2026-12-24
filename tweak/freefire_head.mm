@@ -9,6 +9,7 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <CommonCrypto/CommonCryptor.h>
 #include <stdint.h>
 #include <string.h>
 #include <unistd.h>
@@ -242,6 +243,21 @@ static int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen
     }
     if (!orig_connect) orig_connect = (typeof(orig_connect))dlsym(RTLD_DEFAULT, "connect");
     return orig_connect ? orig_connect(sockfd, addr, addrlen) : -1;
+}
+
+static CCCryptorStatus (*orig_CCCrypt)(CCOperation, CCAlgorithm, CCOptions, const void *, size_t, const void *, const void *, size_t, void *, size_t, size_t *) = NULL;
+static CCCryptorStatus my_CCCrypt(CCOperation op, CCAlgorithm alg, CCOptions options, const void *key, size_t keyLength, const void *iv, const void *dataIn, size_t dataInLength, void *dataOut, size_t dataOutAvailable, size_t *dataOutMoved) {
+    static int logged = 0;
+    if (logged < 12 && (op == kCCEncrypt || op == kCCDecrypt) && key && keyLength >= 16 && dataInLength >= 16) {
+        logged++;
+        char khex[40] = {0}, ihex[40] = {0};
+        for (size_t i = 0; i < keyLength && i < 16; i++) snprintf(khex + i * 2, 3, "%02x", ((const uint8_t *)key)[i]);
+        if (iv) for (int i = 0; i < 16; i++) snprintf(ihex + i * 2, 3, "%02x", ((const uint8_t *)iv)[i]);
+        fflog([NSString stringWithFormat:@"CCCrypt op=%d alg=%u opt=%u klen=%zu key=%s iv=%s inlen=%zu", (int)op, (unsigned)alg, (unsigned)options, keyLength, khex, ihex, dataInLength]);
+    }
+    if (!orig_CCCrypt) orig_CCCrypt = (typeof(orig_CCCrypt))dlsym(RTLD_DEFAULT, "CCCrypt");
+    if (!orig_CCCrypt) return kCCParamError;
+    return orig_CCCrypt(op, alg, options, key, keyLength, iv, dataIn, dataInLength, dataOut, dataOutAvailable, dataOutMoved);
 }
 
 static BOOL ff_should_fake(NSURLRequest *req) {
@@ -489,9 +505,12 @@ static void ff_swizzle(Class cls, SEL orig, SEL repl, BOOL classMethod) {
 
 static void setup_swizzles(void) {
     @try {
-        struct rebinding rb[] = { {"connect", (void *)my_connect, (void **)&orig_connect} };
-        int brc = rebind_symbols(rb, 1);
-        fflog([NSString stringWithFormat:@"fishhook connect rc=%d", brc]);
+        struct rebinding rb[] = {
+            {"connect", (void *)my_connect, (void **)&orig_connect},
+            {"CCCrypt", (void *)my_CCCrypt, (void **)&orig_CCCrypt},
+        };
+        int brc = rebind_symbols(rb, 2);
+        fflog([NSString stringWithFormat:@"fishhook rc=%d", brc]);
         Class js = [NSJSONSerialization class];
         ff_swizzle(js, @selector(dataWithJSONObject:options:error:), @selector(ff_dataWithJSONObject:options:error:), YES);
         ff_swizzle([NSMutableURLRequest class], @selector(setHTTPBody:), @selector(ff_setHTTPBody:), NO);
