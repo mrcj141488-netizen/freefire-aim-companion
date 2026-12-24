@@ -1,6 +1,8 @@
 // Free Fire iOS — увеличение хитбокса головы (CapsuleCollider bone_Head -> сфера до груди).
 // Data-only: находит CapsuleCollider компоненты и меняет radius/height.
 #import <Foundation/Foundation.h>
+#import <os/log.h>
+#import <objc/runtime.h>
 #include <dlfcn.h>
 #include <stdint.h>
 #include <string.h>
@@ -181,7 +183,107 @@ static void *init_thread(void *) {
     return nullptr;
 }
 
+static void fflog(NSString *s) {
+    os_log(OS_LOG_DEFAULT, "FFPOST %{public}@", s);
+}
+
+static NSString *ff_preview_data(NSData *data) {
+    if (!data) return @"nil";
+    NSUInteger n = data.length;
+    if (n == 0) return @"<empty>";
+    NSUInteger lim = n < 1200 ? n : 1200;
+    const uint8_t *b = (const uint8_t *)data.bytes;
+    BOOL text = YES;
+    for (NSUInteger i = 0; i < lim; i++) {
+        uint8_t c = b[i];
+        if (c != 9 && c != 10 && c != 13 && (c < 32 || c > 126)) { text = NO; break; }
+    }
+    if (text) {
+        NSString *s = [[NSString alloc] initWithBytes:b length:lim encoding:NSUTF8StringEncoding];
+        return s ?: @"?";
+    }
+    NSMutableString *hex = [NSMutableString string];
+    for (NSUInteger i = 0; i < lim && i < 200; i++) [hex appendFormat:@"%02x", b[i]];
+    return hex;
+}
+
+static void ff_log_request(NSURLRequest *req, NSString *where) {
+    @try {
+        NSString *url = req.URL.absoluteString ?: @"?";
+        NSData *body = req.HTTPBody;
+        fflog([NSString stringWithFormat:@"REQ(%@) %@ %@ len=%lu body=%@", where, req.HTTPMethod ?: @"?", url, (unsigned long)body.length, ff_preview_data(body)]);
+    } @catch (NSException *e) {}
+}
+
+@implementation NSJSONSerialization (FFLog)
++ (NSData *)ff_dataWithJSONObject:(id)obj options:(NSJSONWritingOptions)opt error:(NSError **)err {
+    @try {
+        NSString *desc = [obj description];
+        if ([desc containsString:@"nModify"] || [desc containsString:@"nResign"] || [desc containsString:@"nRepack"] || [desc containsString:@"thSigMatch"] || [desc containsString:@"nRoot"] || [desc containsString:@"defense"]) {
+            fflog([NSString stringWithFormat:@"JSONOUT %@", desc.length > 1500 ? [desc substringToIndex:1500] : desc]);
+        }
+    } @catch (NSException *e) {}
+    return [self ff_dataWithJSONObject:obj options:opt error:err];
+}
+@end
+
+@implementation NSMutableURLRequest (FFLog)
+- (void)ff_setHTTPBody:(NSData *)body {
+    @try {
+        NSString *s = ff_preview_data(body);
+        if (body.length > 0 && (self.URL == nil || [s containsString:@"nModify"] || [s containsString:@"dataReport"] || body.length > 200)) {
+            fflog([NSString stringWithFormat:@"BODY %@ len=%lu %@", self.URL.absoluteString ?: @"?", (unsigned long)body.length, s]);
+        }
+    } @catch (NSException *e) {}
+    [self ff_setHTTPBody:body];
+}
+@end
+
+@implementation NSURLSession (FFLog)
+- (NSURLSessionDataTask *)ff_dataTaskWithRequest:(NSURLRequest *)request completionHandler:(void (^)(NSData *, NSURLResponse *, NSError *))completionHandler {
+    ff_log_request(request, @"dataTask");
+    return [self ff_dataTaskWithRequest:request completionHandler:completionHandler];
+}
+- (NSURLSessionDataTask *)ff_dataTaskWithRequest:(NSURLRequest *)request {
+    ff_log_request(request, @"dataTask1");
+    return [self ff_dataTaskWithRequest:request];
+}
+- (NSURLSessionUploadTask *)ff_uploadTaskWithRequest:(NSURLRequest *)request fromData:(NSData *)bodyData completionHandler:(void (^)(NSData *, NSURLResponse *, NSError *))completionHandler {
+    fflog([NSString stringWithFormat:@"UPLOAD %@ len=%lu body=%@", request.URL.absoluteString ?: @"?", (unsigned long)bodyData.length, ff_preview_data(bodyData)]);
+    return [self ff_uploadTaskWithRequest:request fromData:bodyData completionHandler:completionHandler];
+}
+- (NSURLSessionUploadTask *)ff_uploadTaskWithRequest:(NSURLRequest *)request fromData:(NSData *)bodyData {
+    fflog([NSString stringWithFormat:@"UPLOAD1 %@ len=%lu body=%@", request.URL.absoluteString ?: @"?", (unsigned long)bodyData.length, ff_preview_data(bodyData)]);
+    return [self ff_uploadTaskWithRequest:request fromData:bodyData];
+}
+@end
+
+static void ff_swizzle(Class cls, SEL orig, SEL repl, BOOL classMethod) {
+    if (!cls) return;
+    Class target = classMethod ? object_getClass(cls) : cls;
+    Method m1 = class_getInstanceMethod(target, orig);
+    Method m2 = class_getInstanceMethod(target, repl);
+    if (m1 && m2) method_exchangeImplementations(m1, m2);
+}
+
+static void setup_swizzles(void) {
+    @try {
+        Class js = [NSJSONSerialization class];
+        ff_swizzle(js, @selector(dataWithJSONObject:options:error:), @selector(ff_dataWithJSONObject:options:error:), YES);
+        ff_swizzle([NSMutableURLRequest class], @selector(setHTTPBody:), @selector(ff_setHTTPBody:), NO);
+        Class us = [NSURLSession class];
+        ff_swizzle(us, @selector(dataTaskWithRequest:completionHandler:), @selector(ff_dataTaskWithRequest:completionHandler:), NO);
+        ff_swizzle(us, @selector(dataTaskWithRequest:), @selector(ff_dataTaskWithRequest:), NO);
+        ff_swizzle(us, @selector(uploadTaskWithRequest:fromData:completionHandler:), @selector(ff_uploadTaskWithRequest:fromData:completionHandler:), NO);
+        ff_swizzle(us, @selector(uploadTaskWithRequest:fromData:), @selector(ff_uploadTaskWithRequest:fromData:), NO);
+        fflog(@"swizzles installed");
+    } @catch (NSException *e) {
+        fflog([NSString stringWithFormat:@"swizzle err %@", e]);
+    }
+}
+
 __attribute__((constructor)) static void setup(void) {
+    setup_swizzles();
     pthread_t th;
     pthread_create(&th, nullptr, init_thread, nullptr);
     pthread_detach(th);
