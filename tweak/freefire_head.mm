@@ -200,6 +200,8 @@ static void probe_once(int pass) {
         const char *cn = cls ? p_class_get_name(cls) : "?";
         void *tr = call_obj(g_getTransformM, obj);
         NSString *h = hierarchy(tr);
+        NSString *hl = [h lowercaseString];
+        if ([hl containsString:@"ui"] || [hl containsString:@"login"] || [hl containsString:@"panel"]) continue;
         if (names.count < 120) {
             NSString *key = [NSString stringWithFormat:@"%s:%@", cn, h];
             if (![names containsObject:key]) [names addObject:key];
@@ -263,9 +265,9 @@ static void *probe_thread(void *) {
     dispatch_async(dispatch_get_main_queue(), ^{
         __block void (^run)(int);
         run = ^(int pass) {
-            if (pass >= 12) { NSLog(@"FFP2 done"); return; }
+            if (pass >= 60) { NSLog(@"FFP2 done"); return; }
             @autoreleasepool { probe_once(pass); }
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ run(pass + 1); });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ run(pass + 1); });
         };
         run(0);
     });
