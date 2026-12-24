@@ -188,6 +188,21 @@ static void fflog(NSString *s) {
     os_log(OS_LOG_DEFAULT, "FFPOST %{public}@", s);
 }
 
+static void ff_log_block(NSString *tag, id block) {
+    if (!block) { fflog([NSString stringWithFormat:@"BLOCK %@ nil", tag]); return; }
+    @try {
+        uintptr_t *w = (uintptr_t *)(__bridge void *)block;
+        uintptr_t isa = w[0], invoke = w[2];
+        Dl_info di;
+        NSString *loc = @"?";
+        if (dladdr((void *)invoke, &di) && di.dli_fname) {
+            NSString *path = [NSString stringWithUTF8String:di.dli_fname];
+            loc = [NSString stringWithFormat:@"%@+0x%lx", path.lastPathComponent, (unsigned long)(invoke - (uintptr_t)di.dli_fbase)];
+        }
+        fflog([NSString stringWithFormat:@"BLOCK %@ isa=0x%lx invoke=0x%lx %@", tag, (unsigned long)isa, (unsigned long)invoke, loc]);
+    } @catch (NSException *e) {}
+}
+
 static void ff_log_stack(NSString *tag) {
     @try {
         NSArray<NSNumber *> *addrs = [NSThread callStackReturnAddresses];
@@ -391,6 +406,7 @@ static void ff_log_request(NSURLRequest *req, NSString *where) {
     ff_log_stack([NSString stringWithFormat:@"attestKey key=%@", keyID]);
     [self ff_attestKey:keyID clientDataHash:hash completionHandler:^(NSData *att, NSError *err) {
         fflog([NSString stringWithFormat:@"ATTEST result len=%lu err=%@", (unsigned long)att.length, err]);
+        ff_log_block(@"attestKeyCB", completionHandler);
         ff_log_stack(@"attestKey completion");
         if (completionHandler) completionHandler(att, err);
     }];
@@ -399,6 +415,7 @@ static void ff_log_request(NSURLRequest *req, NSString *where) {
     ff_log_stack([NSString stringWithFormat:@"generateAssertion key=%@", keyID]);
     [self ff_generateAssertion:keyID clientDataHash:hash completionHandler:^(NSData *att, NSError *err) {
         fflog([NSString stringWithFormat:@"ASSERTION result len=%lu err=%@", (unsigned long)att.length, err]);
+        ff_log_block(@"assertionCB", completionHandler);
         ff_log_stack(@"generateAssertion completion");
         if (completionHandler) completionHandler(att, err);
     }];
@@ -407,6 +424,7 @@ static void ff_log_request(NSURLRequest *req, NSString *where) {
     ff_log_stack(@"generateKey");
     [self ff_generateKeyWithCompletionHandler:^(NSString *keyID, NSError *err) {
         fflog([NSString stringWithFormat:@"GENKEY key=%@ err=%@", keyID, err]);
+        ff_log_block(@"genKeyCB", completionHandler);
         if (completionHandler) completionHandler(keyID, err);
     }];
 }
