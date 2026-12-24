@@ -228,11 +228,13 @@ static BOOL ff_probably_proto(const uint8_t *b, int32_t n) {
 }
 
 static void ff_sanitize_plain(uint8_t *p, int32_t n) {
-    for (int32_t i = 0; i + 8 <= n; i++) {
-        if (p[i] == 0xe2 && p[i+1] == 0x06 && p[i+2] == 0xd4 && p[i+3] == 0x03 &&
-            p[i+4] == 'G' && p[i+5] == 'G' && p[i+6] == 'R' && p[i+7] == 'E') {
-            p[i] = 0xd2; p[i+1] = 0x29; // field 666 (unknown) instead of field 108
-            fflog([NSString stringWithFormat:@"SANITIZE GGRE tag@%d -> field666", i]);
+    for (int32_t i = 2; i + 6 <= n; i++) {
+        if (p[i] == 0xd4 && p[i+1] == 0x03 && p[i+2] == 'G' && p[i+3] == 'G' && p[i+4] == 'R' && p[i+5] == 'E') {
+            uint8_t a = p[i-2], b = p[i-1];
+            if ((a == 0xe2 && b == 0x06) || (a == 0xb2 && b == 0x01)) {
+                p[i-2] = 0xd2; p[i-1] = 0x29; // field 666 (unknown) instead of field 108 / field 22
+                fflog([NSString stringWithFormat:@"SANITIZE GGRE tag@%d (%02x%02x) -> field666", i-2, a, b]);
+            }
         }
     }
 }
