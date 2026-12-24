@@ -108,39 +108,42 @@ static NSString *string_value(void *str) {
     return [[NSString alloc] initWithCharacters:chars length:(NSUInteger)len];
 }
 
+static void *call_obj(void *method, void *obj) {
+    if (!method) return nullptr;
+    void *fn = *(void **)method;
+    if (!fn) return nullptr;
+    typedef void *(*fn_t)(void *, void *);
+    return ((fn_t)fn)(obj, method);
+}
+
 static float get_float(void *obj, void *cls, const char *name, bool *ok) {
     *ok = false;
     void *m = get_method(cls, name, 0);
-    if (!m) return 0;
-    void *r = invoke(m, obj, nullptr);
-    if (!r) return 0;
-    float *f = (float *)p_object_unbox(r);
-    if (!f) return 0;
+    if (!m || !*(void **)m) return 0;
+    typedef float (*fn_t)(void *, void *);
+    float v = ((fn_t)*(void **)m)(obj, m);
     *ok = true;
-    return *f;
+    return v;
 }
 
 static bool get_bool(void *obj, void *cls, const char *name, bool *ok) {
     *ok = false;
     void *m = get_method(cls, name, 0);
-    if (!m) return false;
-    void *r = invoke(m, obj, nullptr);
-    if (!r) return false;
-    uint8_t *b = (uint8_t *)p_object_unbox(r);
-    if (!b) return false;
+    if (!m || !*(void **)m) return false;
+    typedef uint8_t (*fn_t)(void *, void *);
+    uint8_t v = ((fn_t)*(void **)m)(obj, m);
     *ok = true;
-    return *b != 0;
+    return v != 0;
 }
 
+struct V3 { float x, y, z; };
 static bool get_vec3(void *obj, void *cls, const char *name, float out[3]) {
     out[0] = out[1] = out[2] = 0;
     void *m = get_method(cls, name, 0);
-    if (!m) return false;
-    void *r = invoke(m, obj, nullptr);
-    if (!r) return false;
-    float *f = (float *)p_object_unbox(r);
-    if (!f) return false;
-    out[0] = f[0]; out[1] = f[1]; out[2] = f[2];
+    if (!m || !*(void **)m) return false;
+    typedef V3 (*fn_t)(void *, void *);
+    V3 v = ((fn_t)*(void **)m)(obj, m);
+    out[0] = v.x; out[1] = v.y; out[2] = v.z;
     return true;
 }
 
@@ -156,10 +159,10 @@ static NSString *hierarchy(void *tr) {
     NSMutableString *s = [NSMutableString string];
     void *cur = tr;
     for (int i = 0; i < 4 && cur; i++) {
-        void *nm = invoke(g_getNameM, cur, nullptr);
+        void *nm = call_obj(g_getNameM, cur);
         if (i) [s appendString:@"<-"];
         [s appendString:string_value(nm)];
-        cur = invoke(g_getParentM, cur, nullptr);
+        cur = call_obj(g_getParentM, cur);
     }
     return s;
 }
@@ -176,7 +179,13 @@ static void probe_once(int pass) {
     NSLog(@"FFP2 typeObj=%p", typeObj);
     if (!typeObj) return;
     void *args[1] = { &typeObj };
-    void *arr = invoke(g_findM, nullptr, args);
+    void *arr = nullptr;
+    void *findFn = *(void **)g_findM;
+    NSLog(@"FFP2 findFn=%p", findFn);
+    if (findFn) {
+        typedef void *(*find_t)(void *, void *);
+        arr = ((find_t)findFn)(typeObj, g_findM);
+    }
     if (!arr) { NSLog(@"FFP2 pass=%d arr=nil", pass); return; }
     int32_t n = p_array_length(arr);
     NSLog(@"FFP2 pass=%d arr=%p n=%d", pass, arr, n);
@@ -188,7 +197,7 @@ static void probe_once(int pass) {
         if (!obj) continue;
         void *cls = p_object_get_class(obj);
         const char *cn = cls ? p_class_get_name(cls) : "?";
-        void *tr = invoke(g_getTransformM, obj, nullptr);
+        void *tr = call_obj(g_getTransformM, obj);
         NSString *h = hierarchy(tr);
         if (names.count < 120) {
             NSString *key = [NSString stringWithFormat:@"%s:%@", cn, h];
