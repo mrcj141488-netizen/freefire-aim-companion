@@ -1,0 +1,47 @@
+name: Build head tweak dylib
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'tweak/**'
+      - '.github/workflows/build-tweak.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build arm64 dylib
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          mkdir -p tweak/out
+          xcrun --sdk iphoneos clang++ \
+            -arch arm64 \
+            -miphoneos-version-min=14.0 \
+            -isysroot "$SDK" \
+            -fobjc-arc -O2 \
+            -dynamiclib -undefined dynamic_lookup \
+            -framework Foundation \
+            tweak/freefire_head.mm \
+            -o tweak/out/freefire_head.dylib
+          file tweak/out/freefire_head.dylib
+          (cd tweak/out && zip -q FreeFireHeadTweak.zip freefire_head.dylib)
+          ls -lh tweak/out
+
+      - name: Upload dylib artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: freefire-head-dylib
+          path: |
+            tweak/out/freefire_head.dylib
+            tweak/out/FreeFireHeadTweak.zip
+          if-no-files-found: error
