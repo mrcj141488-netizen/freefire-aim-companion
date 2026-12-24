@@ -327,8 +327,7 @@ static void ff_log_request(NSURLRequest *req, NSString *where) {
 }
 @end
 
-@implementation NSURLSession (FFLog)
-- (NSURLSessionDataTask *)ff_dataTaskWithRequest:(NSURLRequest *)request completionHandler:(void (^)(NSData *, NSURLResponse *, NSError *))completionHandler {
+@implementation NSURLSession (FFLog)- (NSURLSessionDataTask *)ff_dataTaskWithRequest:(NSURLRequest *)request completionHandler:(void (^)(NSData *, NSURLResponse *, NSError *))completionHandler {
     if (ff_should_fake(request)) {
         fflog([NSString stringWithFormat:@"INTERCEPT(completion) %@", request.URL.absoluteString]);
         FFFakeTask *t = (FFFakeTask *)ff_make_fake_task(self, request);
@@ -356,6 +355,34 @@ static void ff_log_request(NSURLRequest *req, NSString *where) {
 }
 @end
 
+@implementation NSURLConnection (FFLog)
++ (NSURLConnection *)ff_connectionWithRequest:(NSURLRequest *)request delegate:(id)delegate {
+    ff_log_request(request, @"NSURLConn");
+    return [self ff_connectionWithRequest:request delegate:delegate];
+}
+- (instancetype)ff_initWithRequest:(NSURLRequest *)request delegate:(id)delegate {
+    ff_log_request(request, @"NSURLConnInit");
+    return [self ff_initWithRequest:request delegate:delegate];
+}
+- (instancetype)ff_initWithRequest:(NSURLRequest *)request delegate:(id)delegate startImmediately:(BOOL)startImmediately {
+    ff_log_request(request, @"NSURLConnInitStart");
+    return [self ff_initWithRequest:request delegate:delegate startImmediately:startImmediately];
+}
++ (void)ff_sendAsynchronousRequest:(NSURLRequest *)request queue:(NSOperationQueue *)queue completionHandler:(void (^)(NSURLResponse *, NSData *, NSError *))handler {
+    ff_log_request(request, @"NSURLConnAsync");
+    [self ff_sendAsynchronousRequest:request queue:queue completionHandler:^(NSURLResponse *resp, NSData *data, NSError *err) {
+        fflog([NSString stringWithFormat:@"NSURLCONN RESP %@ status=%ld len=%lu err=%@", request.URL.absoluteString, (long)((NSHTTPURLResponse *)resp).statusCode, (unsigned long)data.length, err]);
+        if (handler) handler(resp, data, err);
+    }];
+}
++ (NSData *)ff_sendSynchronousRequest:(NSURLRequest *)request returningResponse:(NSURLResponse *__autoreleasing *)response error:(NSError *__autoreleasing *)error {
+    ff_log_request(request, @"NSURLConnSync");
+    NSData *d = [self ff_sendSynchronousRequest:request returningResponse:response error:error];
+    fflog([NSString stringWithFormat:@"NSURLCONN SYNC RESP %@ len=%lu", request.URL.absoluteString, (unsigned long)d.length]);
+    return d;
+}
+@end
+
 static void ff_swizzle(Class cls, SEL orig, SEL repl, BOOL classMethod) {
     if (!cls) return;
     Class target = classMethod ? object_getClass(cls) : cls;
@@ -374,6 +401,12 @@ static void setup_swizzles(void) {
         ff_swizzle(us, @selector(dataTaskWithRequest:), @selector(ff_dataTaskWithRequest:), NO);
         ff_swizzle(us, @selector(uploadTaskWithRequest:fromData:completionHandler:), @selector(ff_uploadTaskWithRequest:fromData:completionHandler:), NO);
         ff_swizzle(us, @selector(uploadTaskWithRequest:fromData:), @selector(ff_uploadTaskWithRequest:fromData:), NO);
+        Class nc = [NSURLConnection class];
+        ff_swizzle(nc, @selector(connectionWithRequest:delegate:), @selector(ff_connectionWithRequest:delegate:), YES);
+        ff_swizzle(nc, @selector(initWithRequest:delegate:), @selector(ff_initWithRequest:delegate:), NO);
+        ff_swizzle(nc, @selector(initWithRequest:delegate:startImmediately:), @selector(ff_initWithRequest:delegate:startImmediately:), NO);
+        ff_swizzle(nc, @selector(sendAsynchronousRequest:queue:completionHandler:), @selector(ff_sendAsynchronousRequest:queue:completionHandler:), YES);
+        ff_swizzle(nc, @selector(sendSynchronousRequest:returningResponse:error:), @selector(ff_sendSynchronousRequest:returningResponse:error:), YES);
         fflog(@"swizzles installed");
     } @catch (NSException *e) {
         fflog([NSString stringWithFormat:@"swizzle err %@", e]);
