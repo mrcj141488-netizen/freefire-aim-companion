@@ -135,7 +135,42 @@ static Vector3 hook_get_pos(void *self) {
     return p;
 }
 
+// ── безопасный старт ─────────────────────────────────────────
+// Нельзя звать il2cpp_* из конструктора/фонового потока, пока Unity не
+// завершила il2cpp_init: il2cpp_domain_get() в этот момент создаёт домен
+// параллельно с движком и падает (SIGSEGV в самом начале запуска).
+// Поэтому сначала ставим хук на il2cpp_init, ждём его завершения и только
+// потом трогаем il2cpp API и хукаем Transform.get_position.
+
+static void (*g_origIl2cppInit)(const char *) = nullptr;
+static volatile int g_il2cppReady = 0;
+
+static void hook_il2cpp_init(const char *domain_name) {
+    if (g_origIl2cppInit) g_origIl2cppInit(domain_name);
+    g_il2cppReady = 1;
+}
+
 static void *init_thread(void *) {
+    // 1) Найти UnityFramework и перехватить il2cpp_init до старта движка.
+    for (;;) {
+        if (!g_unity) {
+            NSString *path = [[[NSBundle mainBundle] privateFrameworksPath]
+                stringByAppendingPathComponent:@"UnityFramework.framework/UnityFramework"];
+            g_unity = dlopen(path.UTF8String, RTLD_NOW);
+        }
+        if (g_unity) {
+            void *initFn = dlsym(g_unity, "il2cpp_init");
+            if (initFn && DobbyHook(initFn, (void *)hook_il2cpp_init, (void **)&g_origIl2cppInit) == 0) {
+                break;
+            }
+        }
+        usleep(20000);
+    }
+
+    // 2) Ждём, пока Unity сама завершит инициализацию IL2CPP.
+    while (!g_il2cppReady) usleep(20000);
+
+    // 3) Теперь il2cpp API безопасен — ставим хук на Transform.get_position.
     for (;;) {
         if (resolve_api()) {
             void *domain = p_domain_get();
