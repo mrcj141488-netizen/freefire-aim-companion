@@ -15,6 +15,8 @@
 #include <unistd.h>
 #include <pthread.h>
 #include <dispatch/dispatch.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
 
 static const float kHeadRadius = 0.33f;
 static const float kHeadHeight = 0.66f;
@@ -248,16 +250,70 @@ static int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen
 static CCCryptorStatus (*orig_CCCrypt)(CCOperation, CCAlgorithm, CCOptions, const void *, size_t, const void *, const void *, size_t, void *, size_t, size_t *) = NULL;
 static CCCryptorStatus my_CCCrypt(CCOperation op, CCAlgorithm alg, CCOptions options, const void *key, size_t keyLength, const void *iv, const void *dataIn, size_t dataInLength, void *dataOut, size_t dataOutAvailable, size_t *dataOutMoved) {
     static int logged = 0;
-    if (logged < 12 && (op == kCCEncrypt || op == kCCDecrypt) && key && keyLength >= 16 && dataInLength >= 16) {
-        logged++;
-        char khex[40] = {0}, ihex[40] = {0};
-        for (size_t i = 0; i < keyLength && i < 16; i++) snprintf(khex + i * 2, 3, "%02x", ((const uint8_t *)key)[i]);
-        if (iv) for (int i = 0; i < 16; i++) snprintf(ihex + i * 2, 3, "%02x", ((const uint8_t *)iv)[i]);
-        fflog([NSString stringWithFormat:@"CCCrypt op=%d alg=%u opt=%u klen=%zu key=%s iv=%s inlen=%zu", (int)op, (unsigned)alg, (unsigned)options, keyLength, khex, ihex, dataInLength]);
+    if (logged < 80 && (op == kCCEncrypt || op == kCCDecrypt) && key && keyLength >= 16 && dataIn && dataInLength >= 16) {
+        static const uint8_t afkey[16] = {0x4f,0xb5,0x33,0xb1,0x36,0xef,0x44,0x78,0x0f,0xb3,0x74,0x72,0x16,0x24,0xba,0x58};
+        if (memcmp(key, afkey, 16) != 0) {
+            logged++;
+            char khex[40] = {0}, ihex[40] = {0}, phex[97] = {0};
+            for (size_t i = 0; i < keyLength && i < 16; i++) snprintf(khex + i * 2, 3, "%02x", ((const uint8_t *)key)[i]);
+            if (iv) for (int i = 0; i < 16; i++) snprintf(ihex + i * 2, 3, "%02x", ((const uint8_t *)iv)[i]);
+            size_t plen = dataInLength < 48 ? dataInLength : 48;
+            for (size_t i = 0; i < plen; i++) snprintf(phex + i * 2, 3, "%02x", ((const uint8_t *)dataIn)[i]);
+            fflog([NSString stringWithFormat:@"CCCrypt op=%d alg=%u opt=%u klen=%zu key=%s iv=%s inlen=%zu head=%s", (int)op, (unsigned)alg, (unsigned)options, keyLength, khex, ihex, dataInLength, phex]);
+        }
     }
     if (!orig_CCCrypt) orig_CCCrypt = (typeof(orig_CCCrypt))dlsym(RTLD_DEFAULT, "CCCrypt");
     if (!orig_CCCrypt) return kCCParamError;
     return orig_CCCrypt(op, alg, options, key, keyLength, iv, dataIn, dataInLength, dataOut, dataOutAvailable, dataOutMoved);
+}
+
+static NSString *ff_hex(const uint8_t *b, size_t n) {
+    static const char *hx = "0123456789abcdef";
+    char *tmp = (char *)malloc(n * 2 + 1);
+    if (!tmp) return @"?";
+    for (size_t i = 0; i < n; i++) { tmp[i * 2] = hx[b[i] >> 4]; tmp[i * 2 + 1] = hx[b[i] & 15]; }
+    tmp[n * 2] = 0;
+    NSString *s = [NSString stringWithUTF8String:tmp];
+    free(tmp);
+    return s;
+}
+
+static int g_scan_count = 0;
+static void ff_heap_scan(NSString *tag) {
+    if (g_scan_count >= 30) return;
+    g_scan_count++;
+    mach_vm_address_t addr = 0;
+    mach_vm_size_t scanned = 0;
+    int found = 0;
+    while (found < 4 && scanned < (mach_vm_size_t)2600 * 1024 * 1024) {
+        mach_vm_size_t size = 0;
+        vm_region_basic_info_data_64_t info;
+        mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t object_name = MACH_PORT_NULL;
+        kern_return_t kr = mach_vm_region(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &object_name);
+        if (kr != KERN_SUCCESS || size == 0) break;
+        if ((info.protection & VM_PROT_READ) && size > 0x1000 && size < (mach_vm_size_t)600 * 1024 * 1024) {
+            const uint8_t *p = (const uint8_t *)(uintptr_t)addr;
+            mach_vm_size_t pos = 0;
+            while (pos + 16 < size && found < 4) {
+                const uint8_t *hit = (const uint8_t *)memmem(p + pos, (size_t)(size - pos), "free fire", 9);
+                if (!hit) break;
+                mach_vm_size_t off = (mach_vm_size_t)(hit - p);
+                mach_vm_size_t wlo = off > 700 ? off - 700 : 0;
+                mach_vm_size_t whi = off + 900 < size ? off + 900 : size;
+                size_t wlen = (size_t)(whi - wlo);
+                const uint8_t *w = p + wlo;
+                if (memmem(w, wlen, "Handheld", 8) || memmem(w, wlen, "WIFI", 4) || memmem(w, wlen, "WLAN", 4)) {
+                    found++;
+                    fflog([NSString stringWithFormat:@"SCAN %@ hit%d off=%lu len=%zu data=%@", tag, found, (unsigned long)(addr + off), wlen, ff_hex(w, wlen < 1400 ? wlen : 1400)]);
+                }
+                pos = off + 1;
+            }
+            scanned += size;
+        }
+        addr += size;
+    }
+    fflog([NSString stringWithFormat:@"SCAN %@ done found=%d scanned=%luMB regions_addr=0x%llx", tag, found, (unsigned long)(scanned >> 20), (unsigned long long)addr]);
 }
 
 static CCCryptorStatus (*orig_Create)(CCOperation, CCAlgorithm, CCOptions, const void *, size_t, const void *, CCCryptorRef *) = NULL;
@@ -431,8 +487,12 @@ static void ff_log_request(NSURLRequest *req, NSString *where) {
 - (void)ff_setHTTPBody:(NSData *)body {
     @try {
         NSString *s = ff_preview_data(body);
+        NSString *u = self.URL.absoluteString ?: @"";
         if (body.length > 0 && (self.URL == nil || [s containsString:@"nModify"] || [s containsString:@"dataReport"] || body.length > 200)) {
             fflog([NSString stringWithFormat:@"BODY %@ len=%lu %@", self.URL.absoluteString ?: @"?", (unsigned long)body.length, s]);
+        }
+        if ([u containsString:@"MajorLogin"] || [u containsString:@"MajorRegister"] || [u containsString:@"GetLoginData"] || [u containsString:@"CheckHackBehavior"] || [u containsString:@"GetReportAndPenalty"]) {
+            ff_heap_scan(self.URL.path ?: @"?");
         }
     } @catch (NSException *e) {}
     [self ff_setHTTPBody:body];
@@ -548,11 +608,8 @@ static void setup_swizzles(void) {
         struct rebinding rb[] = {
             {"connect", (void *)my_connect, (void **)&orig_connect},
             {"CCCrypt", (void *)my_CCCrypt, (void **)&orig_CCCrypt},
-            {"CCCryptorCreate", (void *)my_Create, (void **)&orig_Create},
-            {"CCCryptorCreateWithMode", (void *)my_CreateMode, (void **)&orig_CreateMode},
-            {"CCCryptorUpdate", (void *)my_Update, (void **)&orig_Update},
         };
-        int brc = rebind_symbols(rb, 5);
+        int brc = rebind_symbols(rb, 2);
         fflog([NSString stringWithFormat:@"fishhook rc=%d", brc]);
         Class js = [NSJSONSerialization class];
         ff_swizzle(js, @selector(dataWithJSONObject:options:error:), @selector(ff_dataWithJSONObject:options:error:), YES);
