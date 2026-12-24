@@ -240,7 +240,7 @@ static int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen
             return -1;
         }
     }
-    if (!orig_connect) orig_connect = dlsym(RTLD_DEFAULT, "connect");
+    if (!orig_connect) orig_connect = (typeof(orig_connect))dlsym(RTLD_DEFAULT, "connect");
     return orig_connect ? orig_connect(sockfd, addr, addrlen) : -1;
 }
 
