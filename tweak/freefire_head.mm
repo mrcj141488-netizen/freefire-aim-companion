@@ -188,6 +188,25 @@ static void fflog(NSString *s) {
     os_log(OS_LOG_DEFAULT, "FFPOST %{public}@", s);
 }
 
+static void ff_log_stack(NSString *tag) {
+    @try {
+        NSArray<NSNumber *> *addrs = [NSThread callStackReturnAddresses];
+        NSMutableArray<NSString *> *parts = [NSMutableArray array];
+        NSUInteger lim = addrs.count < 20 ? addrs.count : 20;
+        for (NSUInteger i = 0; i < lim; i++) {
+            void *a = (void *)(uintptr_t)addrs[i].unsignedLongLongValue;
+            Dl_info di;
+            if (dladdr(a, &di) && di.dli_fname) {
+                NSString *path = [NSString stringWithUTF8String:di.dli_fname];
+                NSString *name = path.lastPathComponent;
+                uintptr_t off = (uintptr_t)a - (uintptr_t)di.dli_fbase;
+                [parts addObject:[NSString stringWithFormat:@"%@+0x%lx", name, (unsigned long)off]];
+            }
+        }
+        fflog([NSString stringWithFormat:@"STACK %@: %@", tag, [parts componentsJoinedByString:@" <- "]]);
+    } @catch (NSException *e) {}
+}
+
 static BOOL ff_should_fake(NSURLRequest *req) {
     NSURL *u = req.URL;
     NSString *host = u.host.lowercaseString;
@@ -327,7 +346,8 @@ static void ff_log_request(NSURLRequest *req, NSString *where) {
 }
 @end
 
-@implementation NSURLSession (FFLog)- (NSURLSessionDataTask *)ff_dataTaskWithRequest:(NSURLRequest *)request completionHandler:(void (^)(NSData *, NSURLResponse *, NSError *))completionHandler {
+@implementation NSURLSession (FFLog)
+- (NSURLSessionDataTask *)ff_dataTaskWithRequest:(NSURLRequest *)request completionHandler:(void (^)(NSData *, NSURLResponse *, NSError *))completionHandler {
     if (ff_should_fake(request)) {
         fflog([NSString stringWithFormat:@"INTERCEPT(completion) %@", request.URL.absoluteString]);
         FFFakeTask *t = (FFFakeTask *)ff_make_fake_task(self, request);
@@ -355,6 +375,40 @@ static void ff_log_request(NSURLRequest *req, NSString *where) {
 }
 @end
 
+@interface DCAppAttestService : NSObject
+- (void)attestKey:(NSString *)keyID clientDataHash:(NSData *)hash completionHandler:(void (^)(NSData *attestationObject, NSError *error))completionHandler;
+- (void)generateAssertion:(NSString *)keyID clientDataHash:(NSData *)hash completionHandler:(void (^)(NSData *assertionObject, NSError *error))completionHandler;
+- (void)generateKeyWithCompletionHandler:(void (^)(NSString *keyID, NSError *error))completionHandler;
+- (BOOL)isSupported;
+@end
+@interface DCAppAttestService (FFLog)
+- (void)ff_attestKey:(NSString *)keyID clientDataHash:(NSData *)hash completionHandler:(void (^)(NSData *attestationObject, NSError *error))completionHandler;
+- (void)ff_generateAssertion:(NSString *)keyID clientDataHash:(NSData *)hash completionHandler:(void (^)(NSData *assertionObject, NSError *error))completionHandler;
+- (void)ff_generateKeyWithCompletionHandler:(void (^)(NSString *keyID, NSError *error))completionHandler;
+@end
+@implementation DCAppAttestService (FFLog)
+- (void)ff_attestKey:(NSString *)keyID clientDataHash:(NSData *)hash completionHandler:(void (^)(NSData *attestationObject, NSError *error))completionHandler {
+    ff_log_stack([NSString stringWithFormat:@"attestKey key=%@", keyID]);
+    [self ff_attestKey:keyID clientDataHash:hash completionHandler:^(NSData *att, NSError *err) {
+        fflog([NSString stringWithFormat:@"ATTEST result len=%lu err=%@", (unsigned long)att.length, err]);
+        if (completionHandler) completionHandler(att, err);
+    }];
+}
+- (void)ff_generateAssertion:(NSString *)keyID clientDataHash:(NSData *)hash completionHandler:(void (^)(NSData *assertionObject, NSError *error))completionHandler {
+    ff_log_stack([NSString stringWithFormat:@"generateAssertion key=%@", keyID]);
+    [self ff_generateAssertion:keyID clientDataHash:hash completionHandler:^(NSData *att, NSError *err) {
+        fflog([NSString stringWithFormat:@"ASSERTION result len=%lu err=%@", (unsigned long)att.length, err]);
+        if (completionHandler) completionHandler(att, err);
+    }];
+}
+- (void)ff_generateKeyWithCompletionHandler:(void (^)(NSString *keyID, NSError *error))completionHandler {
+    ff_log_stack(@"generateKey");
+    [self ff_generateKeyWithCompletionHandler:^(NSString *keyID, NSError *err) {
+        fflog([NSString stringWithFormat:@"GENKEY key=%@ err=%@", keyID, err]);
+        if (completionHandler) completionHandler(keyID, err);
+    }];
+}
+@end
 @implementation NSURLConnection (FFLog)
 + (NSURLConnection *)ff_connectionWithRequest:(NSURLRequest *)request delegate:(id)delegate {
     ff_log_request(request, @"NSURLConn");
@@ -407,6 +461,12 @@ static void setup_swizzles(void) {
         ff_swizzle(nc, @selector(initWithRequest:delegate:startImmediately:), @selector(ff_initWithRequest:delegate:startImmediately:), NO);
         ff_swizzle(nc, @selector(sendAsynchronousRequest:queue:completionHandler:), @selector(ff_sendAsynchronousRequest:queue:completionHandler:), YES);
         ff_swizzle(nc, @selector(sendSynchronousRequest:returningResponse:error:), @selector(ff_sendSynchronousRequest:returningResponse:error:), YES);
+        Class dc = objc_getClass("DCAppAttestService");
+        if (dc) {
+            ff_swizzle(dc, sel_registerName("attestKey:clientDataHash:completionHandler:"), sel_registerName("ff_attestKey:clientDataHash:completionHandler:"), NO);
+            ff_swizzle(dc, sel_registerName("generateAssertion:clientDataHash:completionHandler:"), sel_registerName("ff_generateAssertion:clientDataHash:completionHandler:"), NO);
+            ff_swizzle(dc, sel_registerName("generateKeyWithCompletionHandler:"), sel_registerName("ff_generateKeyWithCompletionHandler:"), NO);
+        }
         fflog(@"swizzles installed");
     } @catch (NSException *e) {
         fflog([NSString stringWithFormat:@"swizzle err %@", e]);
