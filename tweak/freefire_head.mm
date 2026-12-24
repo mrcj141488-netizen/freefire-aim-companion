@@ -391,6 +391,7 @@ static void ff_log_request(NSURLRequest *req, NSString *where) {
     ff_log_stack([NSString stringWithFormat:@"attestKey key=%@", keyID]);
     [self ff_attestKey:keyID clientDataHash:hash completionHandler:^(NSData *att, NSError *err) {
         fflog([NSString stringWithFormat:@"ATTEST result len=%lu err=%@", (unsigned long)att.length, err]);
+        ff_log_stack(@"attestKey completion");
         if (completionHandler) completionHandler(att, err);
     }];
 }
@@ -398,6 +399,7 @@ static void ff_log_request(NSURLRequest *req, NSString *where) {
     ff_log_stack([NSString stringWithFormat:@"generateAssertion key=%@", keyID]);
     [self ff_generateAssertion:keyID clientDataHash:hash completionHandler:^(NSData *att, NSError *err) {
         fflog([NSString stringWithFormat:@"ASSERTION result len=%lu err=%@", (unsigned long)att.length, err]);
+        ff_log_stack(@"generateAssertion completion");
         if (completionHandler) completionHandler(att, err);
     }];
 }
