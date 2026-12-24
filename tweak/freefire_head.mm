@@ -1,10 +1,24 @@
-// PROBE build: only logs addresses of IL2CPP methods, does NOT patch code.
+// freefire_head.mm
+// Free Fire iOS — опускает хитбокс головы чуть ниже.
+// Статический патч UnityFramework: Transform.get_position -> код-пещера -> hook_get_position.
+// Этот dylib только резолвит адреса и записывает указатель хука в слот в __DATA.
+
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
 #include <stdint.h>
 #include <string.h>
 #include <unistd.h>
 #include <pthread.h>
+
+// ── настройки ────────────────────────────────────────────────
+static const float kHeadDropY = -0.035f;
+// ─────────────────────────────────────────────────────────────
+
+// Фиксированные адреса из статического патча UnityFramework (vmaddr, база __TEXT = 0)
+static const uint64_t kOrigTrampolineOff = 0xb08a010ULL; // код-пещера: оригинальная 1-я инструкция + b get_position+4
+static const uint64_t kSlotOff          = 0xc24b800ULL;  // 8 байт в хвосте __DATA (BSS, rw-)
+
+struct Vector3 { float x, y, z; };
 
 static void *(*p_domain_get)();
 static void **(*p_domain_get_assemblies)(void *, size_t *);
@@ -13,13 +27,22 @@ static const char *(*p_image_get_name)(void *);
 static void *(*p_class_from_name)(void *, const char *, const char *);
 static void *(*p_class_get_method_from_name)(void *, const char *, int);
 static void *(*p_thread_attach)(void *);
+
 static void *g_unity = nullptr;
+static void *g_base = nullptr;
+static void *g_nameMethod = nullptr;
+static void *(*g_getNameFn)(void *, void *) = nullptr;
+static volatile void **g_slot = nullptr;
+
+typedef Vector3 (*get_pos_t)(void *, void *);
+static get_pos_t g_origGetPos = nullptr;
 
 static void *R(const char *name) {
     void *p = dlsym(RTLD_DEFAULT, name);
     if (!p && g_unity) p = dlsym(g_unity, name);
     return p;
 }
+
 static bool resolve_api(void) {
     if (!g_unity) {
         NSString *path = [[[NSBundle mainBundle] privateFrameworksPath]
@@ -39,6 +62,7 @@ static bool resolve_api(void) {
     return p_domain_get && p_domain_get_assemblies && p_assembly_get_image &&
            p_image_get_name && p_class_from_name && p_class_get_method_from_name;
 }
+
 static void *find_class(const char *imgsub, const char *ns, const char *name) {
     void *domain = p_domain_get();
     if (!domain) return nullptr;
@@ -56,51 +80,101 @@ static void *find_class(const char *imgsub, const char *ns, const char *name) {
     return nullptr;
 }
 
-static void *probe_thread(void *) {
-    sleep(6);
-    if (!resolve_api()) {
-        NSLog(@"FFPROBE resolve_api failed g_unity=%p", g_unity);
-        return nullptr;
+// кэш "это голова?" по указателю на Transform
+static void *g_cache[4096];
+static uint8_t g_cacheVal[4096];
+static volatile size_t g_cacheN = 0;
+
+static bool is_head(void *tr) {
+    size_t n = g_cacheN;
+    for (size_t i = 0; i < n; i++)
+        if (g_cache[i] == tr) return g_cacheVal[i] != 0;
+
+    bool head = false;
+    if (g_getNameFn && g_nameMethod) {
+        void *str = g_getNameFn(tr, g_nameMethod);
+        if (str) {
+            int32_t len = *(int32_t *)((uint8_t *)str + 16);
+            if (len > 0 && len < 64) {
+                const uint16_t *c = (const uint16_t *)((uint8_t *)str + 20);
+                char buf[64];
+                for (int i = 0; i < len; i++) {
+                    uint16_t ch = c[i];
+                    buf[i] = (ch >= 'A' && ch <= 'Z') ? (char)(ch - 'A' + 'a') : (char)ch;
+                }
+                buf[len] = 0;
+                char *h = strstr(buf, "head");
+                if (h) {
+                    char before = (h == buf) ? ' ' : h[-1];
+                    char after = h[4];
+                    if ((before == ' ' || before == '_' || before == '.' || before == ':') &&
+                        (after == 0 || after == '_' || after == '.' || after == ' ' || after == ':'))
+                        head = true;
+                }
+            }
+        }
     }
+
+    if (n < 4096) {
+        g_cache[n] = tr;
+        g_cacheVal[n] = head ? 1 : 0;
+        g_cacheN = n + 1;
+    }
+    return head;
+}
+
+static Vector3 hook_get_position(void *self, void *method) {
+    Vector3 p = g_origGetPos(self, method);
+    if (is_head(self)) p.y += kHeadDropY;
+    return p;
+}
+
+static void *init_thread(void *) {
+    // Ждём, пока Unity/IL2CPP полностью инициализируется.
+    sleep(6);
+
+    while (!resolve_api()) usleep(200000);
     void *domain = p_domain_get();
     if (domain && p_thread_attach) p_thread_attach(domain);
-    Dl_info di;
-    dladdr((void *)p_domain_get, &di);
-    uintptr_t base = (uintptr_t)di.dli_fbase;
-    NSLog(@"FFPROBE base=%p domain=%p", (void *)base, domain);
 
-    void *tcls = find_class("UnityEngine.CoreModule.dll", "UnityEngine", "Transform");
-    if (!tcls) tcls = find_class("UnityEngine.dll", "UnityEngine", "Transform");
-    void *m = tcls ? p_class_get_method_from_name(tcls, "get_position", 0) : nullptr;
-    void *fn = m ? *(void **)m : nullptr;
-    void *fn2 = m ? *((void **)m + 1) : nullptr;
-    NSLog(@"FFPROBE transform_cls=%p method=%p fn=%p fn2=%p off=%lx off2=%lx", tcls, m, fn, fn2,
-          fn ? (unsigned long)((uintptr_t)fn - base) : 0UL,
-          fn2 ? (unsigned long)((uintptr_t)fn2 - base) : 0UL);
-    if (fn) {
-        uint32_t *w = (uint32_t *)fn;
-        NSLog(@"FFPROBE posbytes %08x %08x %08x %08x %08x %08x %08x %08x",
-              w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
-        Dl_info fi;
-        if (dladdr(fn, &fi)) NSLog(@"FFPROBE fnsym %s base=%p", fi.dli_sname ? fi.dli_sname : "?", fi.dli_fbase);
+    Dl_info di;
+    if (!dladdr((void *)p_domain_get, &di) || !di.dli_fbase) return nullptr;
+    g_base = di.dli_fbase;
+
+    void *tcls = nullptr, *m = nullptr, *ocls = nullptr, *nm = nullptr;
+    while (!tcls) {
+        tcls = find_class("UnityEngine.CoreModule.dll", "UnityEngine", "Transform");
+        if (!tcls) tcls = find_class("UnityEngine.dll", "UnityEngine", "Transform");
+        if (!tcls) usleep(200000);
     }
-    void *ocls = find_class("UnityEngine.CoreModule.dll", "UnityEngine", "Object");
-    if (!ocls) ocls = find_class("UnityEngine.dll", "UnityEngine", "Object");
-    void *nm = ocls ? p_class_get_method_from_name(ocls, "get_name", 0) : nullptr;
-    void *nfn = nm ? *(void **)nm : nullptr;
-    NSLog(@"FFPROBE object_cls=%p namemethod=%p namefn=%p off=%lx", ocls, nm, nfn,
-          nfn ? (unsigned long)((uintptr_t)nfn - base) : 0UL);
-    if (nfn) {
-        uint32_t *w = (uint32_t *)nfn;
-        NSLog(@"FFPROBE namebytes %08x %08x %08x %08x %08x %08x %08x %08x",
-              w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
+    while (!m) {
+        m = p_class_get_method_from_name(tcls, "get_position", 0);
+        if (!m) usleep(200000);
     }
-    NSLog(@"FFPROBE done");
+    while (!ocls) {
+        ocls = find_class("UnityEngine.CoreModule.dll", "UnityEngine", "Object");
+        if (!ocls) ocls = find_class("UnityEngine.dll", "UnityEngine", "Object");
+        if (!ocls) usleep(200000);
+    }
+    while (!nm) {
+        nm = p_class_get_method_from_name(ocls, "get_name", 0);
+        if (!nm) usleep(200000);
+    }
+
+    void *nameFn = *(void **)nm;
+    if (!nameFn) return nullptr;
+
+    g_nameMethod = nm;
+    g_getNameFn = (void *(*)(void *, void *))nameFn;
+    g_origGetPos = (get_pos_t)((uint8_t *)g_base + kOrigTrampolineOff);
+    g_slot = (volatile void **)((uint8_t *)g_base + kSlotOff);
+
+    __atomic_store_n(g_slot, (void *)&hook_get_position, __ATOMIC_RELEASE);
     return nullptr;
 }
 
 __attribute__((constructor)) static void setup(void) {
     pthread_t th;
-    pthread_create(&th, nullptr, probe_thread, nullptr);
+    pthread_create(&th, nullptr, init_thread, nullptr);
     pthread_detach(th);
 }
