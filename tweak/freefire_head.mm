@@ -7,10 +7,9 @@
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
 
-// libsubstrate (ElleKit) resolves MSHookFunction at runtime when the tweak is
-// injected by TrollFools / ESign. Declaring it ourselves keeps the build
-// dependency-free (linked with -undefined dynamic_lookup).
-extern "C" void MSHookFunction(void *symbol, void *replace, void **result);
+// Dobby is linked in statically, so the dylib has no external hooking
+// dependency (works when sideloaded into a decrypted IPA without ElleKit).
+extern "C" int DobbyHook(void *address, void *replace_func, void **origin_func);
 #include <stdint.h>
 #include <string.h>
 #include <unistd.h>
@@ -148,8 +147,9 @@ static void *init_thread(void *) {
                 if (m) {
                     void *fn = *(void **)m;
                     if (fn) {
-                        MSHookFunction(fn, (void *)hook_get_pos, (void **)&g_origGetPos);
-                        break;
+                        if (DobbyHook(fn, (void *)hook_get_pos, (void **)&g_origGetPos) == 0) {
+                            break;
+                        }
                     }
                 }
             }

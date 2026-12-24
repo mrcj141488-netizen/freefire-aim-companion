@@ -18,22 +18,43 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Build arm64 dylib
+      - name: Build Dobby (arm64 + arm64e) and tweak dylib
         shell: bash
         run: |
           set -euo pipefail
+          rm -rf tweak/dobby
+          git clone --depth 1 https://github.com/jmpews/Dobby.git tweak/dobby
+
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           mkdir -p tweak/out
-          xcrun --sdk iphoneos clang++ \
-            -arch arm64 \
-            -miphoneos-version-min=14.0 \
-            -isysroot "$SDK" \
-            -fobjc-arc -O2 \
-            -dynamiclib -undefined dynamic_lookup \
-            -framework Foundation \
-            tweak/freefire_head.mm \
-            -o tweak/out/freefire_head.dylib
+
+          for ARCH in arm64 arm64e; do
+            echo "=== building Dobby for $ARCH"
+            (cd tweak/dobby && python3 scripts/platform_builder.py --platform=iphoneos --arch=$ARCH)
+
+            echo "=== building tweak for $ARCH"
+            xcrun --sdk iphoneos clang++ \
+              -arch $ARCH \
+              -miphoneos-version-min=14.0 \
+              -isysroot "$SDK" \
+              -fobjc-arc -O2 \
+              -dynamiclib -undefined dynamic_lookup \
+              -framework Foundation \
+              -I tweak/dobby/include \
+              tweak/freefire_head.mm \
+              tweak/dobby/build/iphoneos/$ARCH/libdobby.a \
+              -o tweak/out/freefire_head_$ARCH.dylib
+          done
+
+          lipo -create \
+            tweak/out/freefire_head_arm64.dylib \
+            tweak/out/freefire_head_arm64e.dylib \
+            -output tweak/out/freefire_head.dylib
+          rm -f tweak/out/freefire_head_arm64.dylib tweak/out/freefire_head_arm64e.dylib
+
           file tweak/out/freefire_head.dylib
+          otool -L tweak/out/freefire_head.dylib
+          nm -gU tweak/out/freefire_head.dylib | grep -E 'DobbyHook|setup' || true
           (cd tweak/out && zip -q FreeFireHeadTweak.zip freefire_head.dylib)
           ls -lh tweak/out
 
