@@ -20,6 +20,7 @@
 
 static const float kHeadRadius = 0.33f;
 static const float kHeadHeight = 0.66f;
+static void fflog(NSString *s);
 
 static void *g_unity = nullptr;
 static void *(*p_domain_get)();
