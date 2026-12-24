@@ -12,7 +12,7 @@
 #include <pthread.h>
 
 // ── настройки ────────────────────────────────────────────────
-static const float kHeadDropY = -0.035f;
+static const float kHeadDropY = -0.35f;
 // ─────────────────────────────────────────────────────────────
 
 // Фиксированные адреса из статического патча UnityFramework (vmaddr, база __TEXT = 0)
@@ -173,7 +173,6 @@ static void wipe_keychain(void) {
 }
 
 static void *init_thread(void *) {
-    wipe_keychain();
     // Ждём, пока Unity/IL2CPP полностью инициализируется.
     sleep(6);
 
