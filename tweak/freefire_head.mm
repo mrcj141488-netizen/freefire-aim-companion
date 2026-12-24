@@ -3,6 +3,7 @@
 #import <Foundation/Foundation.h>
 #import <os/log.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #include <dlfcn.h>
 #include <stdint.h>
 #include <string.h>
@@ -187,6 +188,74 @@ static void fflog(NSString *s) {
     os_log(OS_LOG_DEFAULT, "FFPOST %{public}@", s);
 }
 
+static BOOL ff_should_fake(NSURLRequest *req) {
+    NSURL *u = req.URL;
+    NSString *host = u.host.lowercaseString;
+    NSString *path = u.path ?: @"";
+    if ([host isEqualToString:@"clientbp.ppmainecoonghj.com"] && [path containsString:@"CheckHackBehavior"]) return YES;
+    if ([host isEqualToString:@"gin.freefiremobile.com"] && [path containsString:@"dataReportIosPv"]) return YES;
+    return NO;
+}
+
+@interface FFFakeTask : NSURLSessionDataTask
+@end
+@implementation FFFakeTask
+- (NSURLSession *)ff_session { return objc_getAssociatedObject(self, "ff_session"); }
+- (NSURLRequest *)ff_request { return objc_getAssociatedObject(self, "ff_request"); }
+- (NSURLRequest *)originalRequest { return [self ff_request]; }
+- (NSURLRequest *)currentRequest { return [self ff_request]; }
+- (NSURLSessionTaskState)state { return NSURLSessionTaskStateCompleted; }
+- (NSUInteger)taskIdentifier { return 424242; }
+- (NSError *)error { return nil; }
+- (NSURLResponse *)response { return nil; }
+- (NSUInteger)countOfBytesReceived { return 0; }
+- (NSUInteger)countOfBytesExpectedToReceive { return 0; }
+- (void)suspend {}
+- (void)cancel {}
+- (void)resume {
+    NSURLSession *session = [self ff_session];
+    NSURLRequest *req = [self ff_request];
+    if (!session || !req) return;
+    FFFakeTask *strongSelf = self;
+    void (^work)(void) = ^{
+        NSHTTPURLResponse *resp = [[NSHTTPURLResponse alloc] initWithURL:req.URL statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{@"Content-Length": @"0", @"Content-Type": @"application/octet-stream"}];
+        objc_setAssociatedObject(strongSelf, "ff_response", resp, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        id delegate = session.delegate;
+        fflog([NSString stringWithFormat:@"FAKE complete %@ delegate=%@", req.URL.absoluteString, delegate ? NSStringFromClass([delegate class]) : @"nil"]);
+        SEL selResp = @selector(URLSession:dataTask:didReceiveResponse:completionHandler:);
+        SEL selData = @selector(URLSession:dataTask:didReceiveData:);
+        SEL selDone = @selector(URLSession:task:didCompleteWithError:);
+        void (^finish)(void) = ^{
+            if (delegate && [delegate respondsToSelector:selData]) {
+                typedef void (*fn_t)(id, SEL, NSURLSession *, NSURLSessionDataTask *, NSData *);
+                ((fn_t)objc_msgSend)(delegate, selData, session, strongSelf, [NSData data]);
+            }
+            if (delegate && [delegate respondsToSelector:selDone]) {
+                typedef void (*fn_t)(id, SEL, NSURLSession *, NSURLSessionTask *, NSError *);
+                ((fn_t)objc_msgSend)(delegate, selDone, session, strongSelf, nil);
+            }
+        };
+        if (delegate && [delegate respondsToSelector:selResp]) {
+            void (^cb)(NSURLSessionResponseDisposition) = ^(NSURLSessionResponseDisposition disp) { finish(); };
+            typedef void (*fn_t)(id, SEL, NSURLSession *, NSURLSessionDataTask *, NSURLResponse *, void (^)(NSURLSessionResponseDisposition));
+            ((fn_t)objc_msgSend)(delegate, selResp, session, strongSelf, resp, cb);
+        } else {
+            finish();
+        }
+    };
+    if (session.delegateQueue) [session.delegateQueue addOperationWithBlock:work];
+    else dispatch_async(dispatch_get_main_queue(), work);
+}
+- (NSURLResponse *)ff_response { return objc_getAssociatedObject(self, "ff_response"); }
+@end
+
+static NSURLSessionDataTask *ff_make_fake_task(NSURLSession *session, NSURLRequest *request) {
+    FFFakeTask *t = (FFFakeTask *)class_createInstance([FFFakeTask class], 0);
+    objc_setAssociatedObject(t, "ff_session", session, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(t, "ff_request", request, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return t;
+}
+
 static NSString *ff_preview_data(NSData *data) {
     if (!data) return @"nil";
     NSUInteger n = data.length;
@@ -245,6 +314,10 @@ static void ff_log_request(NSURLRequest *req, NSString *where) {
     return [self ff_dataTaskWithRequest:request completionHandler:completionHandler];
 }
 - (NSURLSessionDataTask *)ff_dataTaskWithRequest:(NSURLRequest *)request {
+    if (ff_should_fake(request)) {
+        fflog([NSString stringWithFormat:@"INTERCEPT %@", request.URL.absoluteString]);
+        return ff_make_fake_task(self, request);
+    }
     ff_log_request(request, @"dataTask1");
     return [self ff_dataTaskWithRequest:request];
 }
