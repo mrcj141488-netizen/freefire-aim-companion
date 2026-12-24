@@ -4,7 +4,11 @@
 #import <os/log.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#include "fishhook.h"
 #include <dlfcn.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 #include <stdint.h>
 #include <string.h>
 #include <unistd.h>
@@ -220,6 +224,24 @@ static void ff_log_stack(NSString *tag) {
         }
         fflog([NSString stringWithFormat:@"STACK %@: %@", tag, [parts componentsJoinedByString:@" <- "]]);
     } @catch (NSException *e) {}
+}
+
+static int (*orig_connect)(int, const struct sockaddr *, socklen_t) = NULL;
+static int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
+    if (addr && addr->sa_family == AF_INET) {
+        const struct sockaddr_in *sin = (const struct sockaddr_in *)addr;
+        uint32_t ip = ntohl(sin->sin_addr.s_addr);
+        uint16_t port = ntohs(sin->sin_port);
+        if (port == 443 && ((ip >> 24) == 202) && (((ip >> 16) & 0xff) == 81) && (((ip >> 8) & 0xff) == 96)) {
+            char buf[64];
+            inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf));
+            fflog([NSString stringWithFormat:@"BLOCKED connect %s:%d", buf, port]);
+            ff_log_stack(@"blocked connect");
+            return -1;
+        }
+    }
+    if (!orig_connect) orig_connect = dlsym(RTLD_DEFAULT, "connect");
+    return orig_connect ? orig_connect(sockfd, addr, addrlen) : -1;
 }
 
 static BOOL ff_should_fake(NSURLRequest *req) {
@@ -467,6 +489,9 @@ static void ff_swizzle(Class cls, SEL orig, SEL repl, BOOL classMethod) {
 
 static void setup_swizzles(void) {
     @try {
+        struct rebinding rb[] = { {"connect", (void *)my_connect, (void **)&orig_connect} };
+        int brc = rebind_symbols(rb, 1);
+        fflog([NSString stringWithFormat:@"fishhook connect rc=%d", brc]);
         Class js = [NSJSONSerialization class];
         ff_swizzle(js, @selector(dataWithJSONObject:options:error:), @selector(ff_dataWithJSONObject:options:error:), YES);
         ff_swizzle([NSMutableURLRequest class], @selector(setHTTPBody:), @selector(ff_setHTTPBody:), NO);

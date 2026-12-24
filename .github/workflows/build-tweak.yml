@@ -45,6 +45,7 @@ jobs:
               -framework Security \
               -I tweak/dobby/include \
               tweak/freefire_head.mm \
+              tweak/fishhook.c \
               tweak/dobby/build/iphoneos/$ARCH/libdobby.a \
               -o tweak/out/freefire_head_$ARCH.dylib
           done
