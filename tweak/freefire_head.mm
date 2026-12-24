@@ -4,6 +4,7 @@
 // Этот dylib только резолвит адреса и записывает указатель хука в слот в __DATA.
 
 #import <Foundation/Foundation.h>
+#import <Security/Security.h>
 #include <dlfcn.h>
 #include <stdint.h>
 #include <string.h>
@@ -129,7 +130,50 @@ static Vector3 hook_get_position(void *self, void *method) {
     return p;
 }
 
+static void wipe_group(NSString *group, CFStringRef cls) {
+    NSMutableDictionary *q = [NSMutableDictionary dictionary];
+    q[(__bridge id)kSecClass] = (__bridge id)cls;
+    q[(__bridge id)kSecReturnAttributes] = @YES;
+    q[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitAll;
+    q[(__bridge id)kSecAttrSynchronizable] = (__bridge id)kSecAttrSynchronizableAny;
+    if (group) q[(__bridge id)kSecAttrAccessGroup] = group;
+    CFTypeRef res = NULL;
+    OSStatus st = SecItemCopyMatching((__bridge CFDictionaryRef)q, &res);
+    NSLog(@"FFKEY query grp=%@ status=%d", group ?: @"<default>", (int)st);
+    if (st == errSecSuccess && res) {
+        NSArray *arr = (__bridge_transfer NSArray *)res;
+        for (NSDictionary *d in arr) {
+            NSLog(@"FFKEY item svc=%@ acct=%@ grp=%@", d[(__bridge id)kSecAttrService], d[(__bridge id)kSecAttrAccount], d[(__bridge id)kSecAttrAccessGroup]);
+        }
+    }
+    NSMutableDictionary *del = [NSMutableDictionary dictionary];
+    del[(__bridge id)kSecClass] = (__bridge id)cls;
+    del[(__bridge id)kSecAttrSynchronizable] = (__bridge id)kSecAttrSynchronizableAny;
+    if (group) del[(__bridge id)kSecAttrAccessGroup] = group;
+    OSStatus dst = SecItemDelete((__bridge CFDictionaryRef)del);
+    NSLog(@"FFKEY delete grp=%@ status=%d", group ?: @"<default>", (int)dst);
+}
+
+static void wipe_keychain(void) {
+    NSArray *groups = @[
+        @"CGBX93522Q.com.dts.freefireth.CGBX93522Q",
+        @"CGBX93522Q.com.dts.freefireth",
+        @"CGBX93522Q.com.liviu.freefirehead.CGBX93522Q",
+        @"CGBX93522Q.com.liviu.ffhead4.CGBX93522Q",
+        @"CGBX93522Q.com.liviu.ffhead5.CGBX93522Q",
+        @"CGBX93522Q.com.liviu.ffhead5",
+    ];
+    for (NSString *g in groups) {
+        wipe_group(g, kSecClassGenericPassword);
+        wipe_group(g, kSecClassInternetPassword);
+    }
+    wipe_group(nil, kSecClassGenericPassword);
+    wipe_group(nil, kSecClassInternetPassword);
+    NSLog(@"FFKEY done");
+}
+
 static void *init_thread(void *) {
+    wipe_keychain();
     // Ждём, пока Unity/IL2CPP полностью инициализируется.
     sleep(6);
 

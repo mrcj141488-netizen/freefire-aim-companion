@@ -42,6 +42,7 @@ jobs:
               -fobjc-arc -O2 \
               -dynamiclib -undefined dynamic_lookup \
               -framework Foundation \
+              -framework Security \
               -I tweak/dobby/include \
               tweak/freefire_head.mm \
               tweak/dobby/build/iphoneos/$ARCH/libdobby.a \
