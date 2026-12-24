@@ -16,7 +16,6 @@
 #include <pthread.h>
 #include <dispatch/dispatch.h>
 #include <mach/mach.h>
-#include <mach/mach_vm.h>
 
 static const float kHeadRadius = 0.33f;
 static const float kHeadHeight = 0.66f;
@@ -282,25 +281,25 @@ static int g_scan_count = 0;
 static void ff_heap_scan(NSString *tag) {
     if (g_scan_count >= 30) return;
     g_scan_count++;
-    mach_vm_address_t addr = 0;
-    mach_vm_size_t scanned = 0;
+    vm_address_t addr = 0;
+    vm_size_t scanned = 0;
     int found = 0;
-    while (found < 4 && scanned < (mach_vm_size_t)2600 * 1024 * 1024) {
-        mach_vm_size_t size = 0;
+    while (found < 4 && scanned < (vm_size_t)2600 * 1024 * 1024) {
+        vm_size_t size = 0;
         vm_region_basic_info_data_64_t info;
         mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
         mach_port_t object_name = MACH_PORT_NULL;
-        kern_return_t kr = mach_vm_region(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &object_name);
+        kern_return_t kr = vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &object_name);
         if (kr != KERN_SUCCESS || size == 0) break;
-        if ((info.protection & VM_PROT_READ) && size > 0x1000 && size < (mach_vm_size_t)600 * 1024 * 1024) {
+        if ((info.protection & VM_PROT_READ) && size > 0x1000 && size < (vm_size_t)600 * 1024 * 1024) {
             const uint8_t *p = (const uint8_t *)(uintptr_t)addr;
-            mach_vm_size_t pos = 0;
+            vm_size_t pos = 0;
             while (pos + 16 < size && found < 4) {
                 const uint8_t *hit = (const uint8_t *)memmem(p + pos, (size_t)(size - pos), "free fire", 9);
                 if (!hit) break;
-                mach_vm_size_t off = (mach_vm_size_t)(hit - p);
-                mach_vm_size_t wlo = off > 700 ? off - 700 : 0;
-                mach_vm_size_t whi = off + 900 < size ? off + 900 : size;
+                vm_size_t off = (vm_size_t)(hit - p);
+                vm_size_t wlo = off > 700 ? off - 700 : 0;
+                vm_size_t whi = off + 900 < size ? off + 900 : size;
                 size_t wlen = (size_t)(whi - wlo);
                 const uint8_t *w = p + wlo;
                 if (memmem(w, wlen, "Handheld", 8) || memmem(w, wlen, "WIFI", 4) || memmem(w, wlen, "WLAN", 4)) {
