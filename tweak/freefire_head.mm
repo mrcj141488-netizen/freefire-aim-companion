@@ -193,7 +193,7 @@ static BOOL ff_should_fake(NSURLRequest *req) {
     NSString *host = u.host.lowercaseString;
     NSString *path = u.path ?: @"";
     if ([host isEqualToString:@"clientbp.ppmainecoonghj.com"] && [path containsString:@"CheckHackBehavior"]) return YES;
-    if ([host isEqualToString:@"gin.freefiremobile.com"] && [path containsString:@"dataReportIosPv"]) return YES;
+    if ([host isEqualToString:@"gin.freefiremobile.com"]) return YES;
     return NO;
 }
 
