@@ -5,6 +5,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <pthread.h>
+#include <dispatch/dispatch.h>
 
 static void *g_unity = nullptr;
 static void *(*p_domain_get)();
@@ -169,13 +170,16 @@ static bool headish(NSString *s) {
 }
 
 static void probe_once(int pass) {
+    NSLog(@"FFP2 begin pass=%d findM=%p colCls=%p", pass, g_findM, g_colliderCls);
     if (!g_findM || !g_colliderCls) return;
     void *typeObj = p_type_get_object(p_class_get_type(g_colliderCls));
+    NSLog(@"FFP2 typeObj=%p", typeObj);
     if (!typeObj) return;
     void *args[1] = { &typeObj };
     void *arr = invoke(g_findM, nullptr, args);
     if (!arr) { NSLog(@"FFP2 pass=%d arr=nil", pass); return; }
     int32_t n = p_array_length(arr);
+    NSLog(@"FFP2 pass=%d arr=%p n=%d", pass, arr, n);
     void **items = (void **)((uint8_t *)arr + 0x20);
     int logged = 0;
     NSMutableArray<NSString *> *names = [NSMutableArray array];
@@ -244,11 +248,15 @@ static void *probe_thread(void *) {
     void *findAllM = resCls ? get_method(resCls, "FindObjectsOfTypeAll", 1) : nullptr;
     NSLog(@"FFP2 init obj=%p tr=%p col=%p name=%p trM=%p par=%p find=%p findAll=%p", g_objectCls, g_transformCls, g_colliderCls, g_getNameM, g_getTransformM, g_getParentM, g_findM, findAllM);
     if (!g_findM) g_findM = findAllM;
-    for (int pass = 0; pass < 12; pass++) {
-        probe_once(pass);
-        sleep(4);
-    }
-    NSLog(@"FFP2 done");
+    dispatch_async(dispatch_get_main_queue(), ^{
+        __block void (^run)(int);
+        run = ^(int pass) {
+            if (pass >= 12) { NSLog(@"FFP2 done"); return; }
+            @autoreleasepool { probe_once(pass); }
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ run(pass + 1); });
+        };
+        run(0);
+    });
     return nullptr;
 }
 
