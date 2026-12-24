@@ -121,7 +121,7 @@ static int g_pass = 0;
 
 static void apply_once(void) {
     g_pass++;
-    if (!g_findM || !g_capsuleCls || !g_type_get_object || !g_getTransformM) return;
+    if (!g_findM || !g_capsuleCls || !p_type_get_object || !g_getTransformM) return;
     void *typeObj = p_type_get_object(p_class_get_type(g_capsuleCls));
     if (!typeObj) return;
     void *findFn = *(void **)g_findM;
