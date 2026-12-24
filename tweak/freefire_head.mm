@@ -1,5 +1,6 @@
 // PROBE2: enumerate Unity colliders / hitboxes via IL2CPP runtime (read-only).
 #import <Foundation/Foundation.h>
+#import <os/log.h>
 #include <dlfcn.h>
 #include <stdint.h>
 #include <string.h>
@@ -203,7 +204,7 @@ static void probe_once(int pass) {
             NSString *key = [NSString stringWithFormat:@"%s:%@", cn, h];
             if (![names containsObject:key]) [names addObject:key];
         }
-        if (headish(h) && logged < 30) {
+        if (logged < 80) {
             logged++;
             float radius = 0, height = 0, dir = 0;
             float center[3] = {0,0,0}, size[3] = {0,0,0};
@@ -212,23 +213,25 @@ static void probe_once(int pass) {
             if (strstr(cn, "SphereCollider")) {
                 radius = get_float(obj, cls, "get_radius", &ok);
                 get_vec3(obj, cls, "get_center", center);
-                NSLog(@"FFP2 p%d HEAD col=%s en=%d r=%.3f c=(%.2f,%.2f,%.2f) h=%@", pass, cn, enabled, radius, center[0], center[1], center[2], h);
+                os_log(OS_LOG_DEFAULT, "FFP2 p%d COL col=%{public}s en=%d r=%.3f c=(%.2f,%.2f,%.2f) h=%{public}@", pass, cn, enabled, radius, center[0], center[1], center[2], h);
             } else if (strstr(cn, "CapsuleCollider")) {
                 radius = get_float(obj, cls, "get_radius", &ok);
                 height = get_float(obj, cls, "get_height", &ok);
                 dir = get_float(obj, cls, "get_direction", &ok);
                 get_vec3(obj, cls, "get_center", center);
-                NSLog(@"FFP2 p%d HEAD col=%s en=%d r=%.3f h=%.3f dir=%.0f c=(%.2f,%.2f,%.2f) h=%@", pass, cn, enabled, radius, height, dir, center[0], center[1], center[2], h);
+                os_log(OS_LOG_DEFAULT, "FFP2 p%d COL col=%{public}s en=%d r=%.3f h=%.3f dir=%.0f c=(%.2f,%.2f,%.2f) h=%{public}@", pass, cn, enabled, radius, height, dir, center[0], center[1], center[2], h);
             } else if (strstr(cn, "BoxCollider")) {
                 get_vec3(obj, cls, "get_center", center);
                 get_vec3(obj, cls, "get_size", size);
-                NSLog(@"FFP2 p%d HEAD col=%s en=%d c=(%.2f,%.2f,%.2f) sz=(%.2f,%.2f,%.2f) h=%@", pass, cn, enabled, center[0], center[1], center[2], size[0], size[1], size[2], h);
+                os_log(OS_LOG_DEFAULT, "FFP2 p%d COL col=%{public}s en=%d c=(%.2f,%.2f,%.2f) sz=(%.2f,%.2f,%.2f) h=%{public}@", pass, cn, enabled, center[0], center[1], center[2], size[0], size[1], size[2], h);
             } else {
-                NSLog(@"FFP2 p%d HEAD col=%s en=%d h=%@", pass, cn, enabled, h);
+                os_log(OS_LOG_DEFAULT, "FFP2 p%d COL col=%{public}s en=%d h=%{public}@", pass, cn, enabled, h);
             }
         }
     }
-    NSLog(@"FFP2 p%d total=%d logged=%d names=%@", pass, n, logged, [names componentsJoinedByString:@" | "]);
+    NSMutableArray *lines = [NSMutableArray array];
+    for (NSString *s in names) [lines addObject:s];
+    os_log(OS_LOG_DEFAULT, "FFP2 p%d total=%d logged=%d names=%{public}@", pass, n, logged, [names componentsJoinedByString:@" | "]);
 }
 
 static void *probe_thread(void *) {
