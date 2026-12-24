@@ -182,62 +182,137 @@ static NSString *ff_hexstr(const uint8_t *b, size_t n) {
     return s;
 }
 
-static void ff_dump_arr(NSString *tag, void *arr, int32_t off, int32_t cnt) {
-    if (!arr) return;
-    int32_t len = *(int32_t *)((uint8_t *)arr + 0x18);
-    uint8_t *p = (uint8_t *)arr + 0x20;
-    if (len <= 0 || len > 0x100000) return;
-    if (off < 0 || cnt <= 0 || off + cnt > len) { off = 0; cnt = len; }
-    if (cnt > 2200) cnt = 2200;
-    if (cnt >= 160) {
-        int32_t pos = 0;
-        while (pos < cnt) {
-            int32_t chunk = cnt - pos > 220 ? 220 : cnt - pos;
-            fflog([NSString stringWithFormat:@"%@[%d+%d/%d] %@", tag, pos, chunk, len, ff_hexstr(p + off + pos, (size_t)chunk)]);
-            pos += chunk;
-        }
-    } else {
-        fflog([NSString stringWithFormat:@"%@ n=%d %@", tag, cnt, ff_hexstr(p + off, (size_t)cnt)]);
+static void ff_dump_bytes(NSString *tag, const uint8_t *p, int32_t cnt) {
+    if (!p || cnt <= 0) return;
+    if (cnt > 1800) cnt = 1800;
+    int32_t pos = 0;
+    while (pos < cnt) {
+        int32_t chunk = cnt - pos > 220 ? 220 : cnt - pos;
+        fflog([NSString stringWithFormat:@"%@[%d+%d/%d] %@", tag, pos, chunk, cnt, ff_hexstr(p + pos, (size_t)chunk)]);
+        pos += chunk;
     }
 }
 
-static void *ff_hook_TF(void *self, void *inputBuffer, int32_t inputOffset, int32_t inputCount, void *method) {
-    static int nlog = 0;
-    BOOL doLog = (nlog < 80);
-    int id = 0;
-    if (doLog) {
-        id = ++nlog;
-        @autoreleasepool {
-            if (id == 1) fflog(@"MGHOOK TransformFinalBlock FIRED");
-            ff_dump_arr([NSString stringWithFormat:@"MGTF in#%d", id], inputBuffer, inputOffset, inputCount);
+static BOOL ff_probably_proto(const uint8_t *b, int32_t n) {
+    if (!b || n < 4) return NO;
+    int32_t p = 0, fields = 0;
+    while (p < n && fields < 600) {
+        uint64_t key = 0; int sh = 0;
+        while (p < n) {
+            uint8_t c = b[p++];
+            key |= (uint64_t)(c & 0x7f) << sh;
+            if (!(c & 0x80)) break;
+            sh += 7; if (sh > 63) return NO;
         }
+        uint32_t fn = (uint32_t)(key >> 3), wt = (uint32_t)(key & 7);
+        if (fn == 0 || fn > 5000) return NO;
+        if (wt == 0) {
+            int s2 = 0;
+            while (p < n) { uint8_t c = b[p++]; if (!(c & 0x80)) break; if (++s2 > 9) return NO; }
+        } else if (wt == 1) { if (p + 8 > n) return NO; p += 8; }
+        else if (wt == 5) { if (p + 4 > n) return NO; p += 4; }
+        else if (wt == 2) {
+            uint64_t l = 0; int s3 = 0;
+            while (p < n) {
+                uint8_t c = b[p++];
+                l |= (uint64_t)(c & 0x7f) << s3;
+                if (!(c & 0x80)) break;
+                s3 += 7; if (s3 > 28) return NO;
+            }
+            if (l > (uint64_t)(n - p)) return NO;
+            p += (int32_t)l;
+        } else return NO;
+        fields++;
+    }
+    return (p == n && fields >= 1) ? YES : NO;
+}
+
+static void ff_sanitize_plain(uint8_t *p, int32_t n) {
+    for (int32_t i = 0; i + 8 <= n; i++) {
+        if (p[i] == 0xe2 && p[i+1] == 0x06 && p[i+2] == 0xd4 && p[i+3] == 0x03 &&
+            p[i+4] == 'G' && p[i+5] == 'G' && p[i+6] == 'R' && p[i+7] == 'E') {
+            p[i] = 0xd2; p[i+1] = 0x29; // field 666 (unknown) instead of field 108
+            fflog([NSString stringWithFormat:@"SANITIZE GGRE tag@%d -> field666", i]);
+        }
+    }
+}
+
+static int g_tf_id = 0, g_tb_id = 0, g_tf_logs = 0, g_tb_logs = 0;
+
+static void *ff_hook_TF(void *self, void *inputBuffer, int32_t inputOffset, int32_t inputCount, void *method) {
+    int id = ++g_tf_id;
+    BOOL logIn = NO;
+    uint8_t *inPtr = nullptr; int32_t inLen = 0;
+    if (inputBuffer) {
+        int32_t alen = *(int32_t *)((uint8_t *)inputBuffer + 0x18);
+        if (inputOffset >= 0 && inputCount > 0 && inputOffset + inputCount <= alen) {
+            inPtr = (uint8_t *)inputBuffer + 0x20 + inputOffset; inLen = inputCount;
+        }
+    }
+    if (inLen >= 40 && inLen <= 1800) {
+        @autoreleasepool {
+            if (ff_probably_proto(inPtr, inLen)) {
+                ff_sanitize_plain(inPtr, inLen);
+                if (g_tf_logs < 220) { g_tf_logs++; logIn = YES; }
+            }
+        }
+    }
+    if (logIn) {
+        @autoreleasepool { ff_dump_bytes([NSString stringWithFormat:@"MGTF in#%d/%d", id, inLen], inPtr, inLen); }
     }
     typedef void *(*fn_t)(void *, void *, int32_t, int32_t, void *);
     if (!g_orig_TF) return nullptr;
     void *out = ((fn_t)g_orig_TF)(self, inputBuffer, inputOffset, inputCount, method);
-    if (doLog && out) {
-        @autoreleasepool {
-            int32_t olen = *(int32_t *)((uint8_t *)out + 0x18);
-            ff_dump_arr([NSString stringWithFormat:@"MGTF out#%d", id], out, 0, olen);
+    if (out) {
+        int32_t olen = *(int32_t *)((uint8_t *)out + 0x18);
+        uint8_t *op = (uint8_t *)out + 0x20;
+        if (olen >= 40 && olen <= 1800 && g_tf_logs < 220) {
+            @autoreleasepool {
+                if (ff_probably_proto(op, olen)) {
+                    g_tf_logs++;
+                    ff_dump_bytes([NSString stringWithFormat:@"MGTF out#%d/%d", id, olen], op, olen);
+                }
+            }
         }
     }
     return out;
 }
 
 static int32_t ff_hook_TB(void *self, void *inputBuffer, int32_t inputOffset, int32_t inputCount, void *outputBuffer, int32_t outputOffset, void *method) {
-    static int nlog = 0;
-    BOOL doLog = (nlog < 80);
-    int id = 0;
-    if (doLog) {
-        id = ++nlog;
+    int id = ++g_tb_id;
+    uint8_t *inPtr = nullptr; int32_t inLen = 0;
+    if (inputBuffer) {
+        int32_t alen = *(int32_t *)((uint8_t *)inputBuffer + 0x18);
+        if (inputOffset >= 0 && inputCount > 0 && inputOffset + inputCount <= alen) {
+            inPtr = (uint8_t *)inputBuffer + 0x20 + inputOffset; inLen = inputCount;
+        }
+    }
+    if (inLen >= 40 && inLen <= 1800) {
         @autoreleasepool {
-            if (id == 1) fflog(@"MGHOOK TransformBlock FIRED");
-            ff_dump_arr([NSString stringWithFormat:@"MGTB in#%d", id], inputBuffer, inputOffset, inputCount);
+            if (ff_probably_proto(inPtr, inLen)) {
+                ff_sanitize_plain(inPtr, inLen);
+                if (g_tb_logs < 220) {
+                    g_tb_logs++;
+                    ff_dump_bytes([NSString stringWithFormat:@"MGTB in#%d/%d", id, inLen], inPtr, inLen);
+                }
+            }
         }
     }
     typedef int32_t (*fn_t)(void *, void *, int32_t, int32_t, void *, int32_t, void *);
     if (!g_orig_TB) return 0;
     int32_t r = ((fn_t)g_orig_TB)(self, inputBuffer, inputOffset, inputCount, outputBuffer, outputOffset, method);
+    if (r >= 40 && outputBuffer && g_tb_logs < 220) {
+        int32_t oalen = *(int32_t *)((uint8_t *)outputBuffer + 0x18);
+        if (outputOffset >= 0 && outputOffset + r <= oalen) {
+            uint8_t *op = (uint8_t *)outputBuffer + 0x20 + outputOffset;
+            @autoreleasepool {
+                if (ff_probably_proto(op, r)) {
+                    g_tb_logs++;
+                    ff_dump_bytes([NSString stringWithFormat:@"MGTB out#%d/%d", id, r], op, r);
+                }
+            }
+        }
+    }
     return r;
 }
 
