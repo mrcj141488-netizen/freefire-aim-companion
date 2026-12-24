@@ -1,44 +1,30 @@
-// freefire_head.mm
-// Free Fire iOS — опускает хитбокс головы чуть ниже.
-// Статический патч UnityFramework: Transform.get_position -> код-пещера -> hook_get_position.
-// Этот dylib только резолвит адреса и записывает указатель хука в слот в __DATA.
-
+// PROBE2: enumerate Unity colliders / hitboxes via IL2CPP runtime (read-only).
 #import <Foundation/Foundation.h>
-#import <Security/Security.h>
 #include <dlfcn.h>
 #include <stdint.h>
 #include <string.h>
 #include <unistd.h>
 #include <pthread.h>
 
-// ── настройки ────────────────────────────────────────────────
-static const float kHeadDropY = -0.35f;
-// ─────────────────────────────────────────────────────────────
-
-// Фиксированные адреса из статического патча UnityFramework (vmaddr, база __TEXT = 0)
-static const uint64_t kOrigTrampolineOff = 0xb08a010ULL; // код-пещера: оригинальная 1-я инструкция + b get_position+4
-static const uint64_t kSlotOff          = 0xc24b800ULL;  // 8 байт в хвосте __DATA (BSS, rw-)
-
-struct Vector3 { float x, y, z; };
-
+static void *g_unity = nullptr;
 static void *(*p_domain_get)();
+static void *(*p_thread_attach)(void *);
+static void *(*p_class_from_name)(void *, const char *, const char *);
 static void **(*p_domain_get_assemblies)(void *, size_t *);
 static void *(*p_assembly_get_image)(void *);
 static const char *(*p_image_get_name)(void *);
-static void *(*p_class_from_name)(void *, const char *, const char *);
 static void *(*p_class_get_method_from_name)(void *, const char *, int);
-static void *(*p_thread_attach)(void *);
+static void *(*p_runtime_invoke)(void *, void *, void **, void **);
+static void *(*p_object_get_class)(void *);
+static const char *(*p_class_get_name)(void *);
+static void *(*p_class_get_type)(void *);
+static void *(*p_type_get_object)(void *);
+static int32_t (*p_array_length)(void *);
+static void *(*p_object_unbox)(void *);
+static uint16_t *(*p_string_chars)(void *);
+static int32_t (*p_string_length)(void *);
 
-static void *g_unity = nullptr;
-static void *g_base = nullptr;
-static void *g_nameMethod = nullptr;
-static void *(*g_getNameFn)(void *, void *) = nullptr;
-static volatile void **g_slot = nullptr;
-
-typedef Vector3 (*get_pos_t)(void *, void *);
-static get_pos_t g_origGetPos = nullptr;
-
-static void *R(const char *name) {
+static void *resolve_sym(const char *name) {
     void *p = dlsym(RTLD_DEFAULT, name);
     if (!p && g_unity) p = dlsym(g_unity, name);
     return p;
@@ -52,16 +38,27 @@ static bool resolve_api(void) {
         if (!g_unity) return false;
     }
     if (!p_domain_get) {
-        p_domain_get = (typeof(p_domain_get))R("il2cpp_domain_get");
-        p_domain_get_assemblies = (typeof(p_domain_get_assemblies))R("il2cpp_domain_get_assemblies");
-        p_assembly_get_image = (typeof(p_assembly_get_image))R("il2cpp_assembly_get_image");
-        p_image_get_name = (typeof(p_image_get_name))R("il2cpp_image_get_name");
-        p_class_from_name = (typeof(p_class_from_name))R("il2cpp_class_from_name");
-        p_class_get_method_from_name = (typeof(p_class_get_method_from_name))R("il2cpp_class_get_method_from_name");
-        p_thread_attach = (typeof(p_thread_attach))R("il2cpp_thread_attach");
+        p_domain_get = (typeof(p_domain_get))dlsym(g_unity, "il2cpp_domain_get");
+        p_thread_attach = (typeof(p_thread_attach))dlsym(g_unity, "il2cpp_thread_attach");
+        p_class_from_name = (typeof(p_class_from_name))dlsym(g_unity, "il2cpp_class_from_name");
+        p_domain_get_assemblies = (typeof(p_domain_get_assemblies))dlsym(g_unity, "il2cpp_domain_get_assemblies");
+        p_assembly_get_image = (typeof(p_assembly_get_image))dlsym(g_unity, "il2cpp_assembly_get_image");
+        p_image_get_name = (typeof(p_image_get_name))dlsym(g_unity, "il2cpp_image_get_name");
+        p_class_get_method_from_name = (typeof(p_class_get_method_from_name))dlsym(g_unity, "il2cpp_class_get_method_from_name");
+        p_runtime_invoke = (typeof(p_runtime_invoke))dlsym(g_unity, "il2cpp_runtime_invoke");
+        p_object_get_class = (typeof(p_object_get_class))dlsym(g_unity, "il2cpp_object_get_class");
+        p_class_get_name = (typeof(p_class_get_name))dlsym(g_unity, "il2cpp_class_get_name");
+        p_class_get_type = (typeof(p_class_get_type))dlsym(g_unity, "il2cpp_class_get_type");
+        p_type_get_object = (typeof(p_type_get_object))dlsym(g_unity, "il2cpp_type_get_object");
+        p_array_length = (typeof(p_array_length))dlsym(g_unity, "il2cpp_array_length");
+        p_object_unbox = (typeof(p_object_unbox))dlsym(g_unity, "il2cpp_object_unbox");
+        p_string_chars = (typeof(p_string_chars))dlsym(g_unity, "il2cpp_string_chars");
+        p_string_length = (typeof(p_string_length))dlsym(g_unity, "il2cpp_string_length");
     }
-    return p_domain_get && p_domain_get_assemblies && p_assembly_get_image &&
-           p_image_get_name && p_class_from_name && p_class_get_method_from_name;
+    return p_domain_get && p_domain_get_assemblies && p_assembly_get_image && p_image_get_name &&
+           p_class_from_name && p_class_get_method_from_name && p_runtime_invoke && p_object_get_class &&
+           p_class_get_name && p_class_get_type && p_type_get_object && p_array_length && p_object_unbox &&
+           p_string_chars && p_string_length;
 }
 
 static void *find_class(const char *imgsub, const char *ns, const char *name) {
@@ -81,143 +78,182 @@ static void *find_class(const char *imgsub, const char *ns, const char *name) {
     return nullptr;
 }
 
-// кэш "это голова?" по указателю на Transform
-static void *g_cache[4096];
-static uint8_t g_cacheVal[4096];
-static volatile size_t g_cacheN = 0;
+static void *get_method(void *cls, const char *name, int argc) {
+    if (!cls) return nullptr;
+    return p_class_get_method_from_name(cls, name, argc);
+}
 
-static bool is_head(void *tr) {
-    size_t n = g_cacheN;
-    for (size_t i = 0; i < n; i++)
-        if (g_cache[i] == tr) return g_cacheVal[i] != 0;
+static void *invoke(void *method, void *obj, void **params) {
+    if (!method) return nullptr;
+    void *exc = nullptr;
+    void *ret = p_runtime_invoke(method, obj, params, &exc);
+    if (exc) return nullptr;
+    return ret;
+}
 
-    bool head = false;
-    if (g_getNameFn && g_nameMethod) {
-        void *str = g_getNameFn(tr, g_nameMethod);
-        if (str) {
-            int32_t len = *(int32_t *)((uint8_t *)str + 16);
-            if (len > 0 && len < 64) {
-                const uint16_t *c = (const uint16_t *)((uint8_t *)str + 20);
-                char buf[64];
-                for (int i = 0; i < len; i++) {
-                    uint16_t ch = c[i];
-                    buf[i] = (ch >= 'A' && ch <= 'Z') ? (char)(ch - 'A' + 'a') : (char)ch;
-                }
-                buf[len] = 0;
-                char *h = strstr(buf, "head");
-                if (h) {
-                    char before = (h == buf) ? ' ' : h[-1];
-                    char after = h[4];
-                    if ((before == ' ' || before == '_' || before == '.' || before == ':') &&
-                        (after == 0 || after == '_' || after == '.' || after == ' ' || after == ':'))
-                        head = true;
-                }
+static NSString *class_name(void *obj) {
+    if (!obj) return @"nil";
+    void *cls = p_object_get_class(obj);
+    const char *n = cls ? p_class_get_name(cls) : nullptr;
+    return n ? [NSString stringWithUTF8String:n] : @"?";
+}
+
+static NSString *string_value(void *str) {
+    if (!str) return @"nil";
+    int32_t len = p_string_length(str);
+    if (len < 0 || len > 200) len = 0;
+    uint16_t *chars = (uint16_t *)p_string_chars(str);
+    if (!chars) return @"?";
+    return [[NSString alloc] initWithCharacters:chars length:(NSUInteger)len];
+}
+
+static float get_float(void *obj, void *cls, const char *name, bool *ok) {
+    *ok = false;
+    void *m = get_method(cls, name, 0);
+    if (!m) return 0;
+    void *r = invoke(m, obj, nullptr);
+    if (!r) return 0;
+    float *f = (float *)p_object_unbox(r);
+    if (!f) return 0;
+    *ok = true;
+    return *f;
+}
+
+static bool get_bool(void *obj, void *cls, const char *name, bool *ok) {
+    *ok = false;
+    void *m = get_method(cls, name, 0);
+    if (!m) return false;
+    void *r = invoke(m, obj, nullptr);
+    if (!r) return false;
+    uint8_t *b = (uint8_t *)p_object_unbox(r);
+    if (!b) return false;
+    *ok = true;
+    return *b != 0;
+}
+
+static bool get_vec3(void *obj, void *cls, const char *name, float out[3]) {
+    out[0] = out[1] = out[2] = 0;
+    void *m = get_method(cls, name, 0);
+    if (!m) return false;
+    void *r = invoke(m, obj, nullptr);
+    if (!r) return false;
+    float *f = (float *)p_object_unbox(r);
+    if (!f) return false;
+    out[0] = f[0]; out[1] = f[1]; out[2] = f[2];
+    return true;
+}
+
+static void *g_transformCls = nullptr;
+static void *g_objectCls = nullptr;
+static void *g_colliderCls = nullptr;
+static void *g_getNameM = nullptr;
+static void *g_getTransformM = nullptr;
+static void *g_getParentM = nullptr;
+static void *g_findM = nullptr;
+
+static NSString *hierarchy(void *tr) {
+    NSMutableString *s = [NSMutableString string];
+    void *cur = tr;
+    for (int i = 0; i < 4 && cur; i++) {
+        void *nm = invoke(g_getNameM, cur, nullptr);
+        if (i) [s appendString:@"<-"];
+        [s appendString:string_value(nm)];
+        cur = invoke(g_getParentM, cur, nullptr);
+    }
+    return s;
+}
+
+static bool headish(NSString *s) {
+    NSString *l = [s lowercaseString];
+    return [l containsString:@"head"] || [l containsString:@"hit"] || [l containsString:@"bone"] || [l containsString:@"col"];
+}
+
+static void probe_once(int pass) {
+    if (!g_findM || !g_colliderCls) return;
+    void *typeObj = p_type_get_object(p_class_get_type(g_colliderCls));
+    if (!typeObj) return;
+    void *args[1] = { &typeObj };
+    void *arr = invoke(g_findM, nullptr, args);
+    if (!arr) { NSLog(@"FFP2 pass=%d arr=nil", pass); return; }
+    int32_t n = p_array_length(arr);
+    void **items = (void **)((uint8_t *)arr + 0x20);
+    int logged = 0;
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (int32_t i = 0; i < n && i < 2000; i++) {
+        void *obj = items[i];
+        if (!obj) continue;
+        void *cls = p_object_get_class(obj);
+        const char *cn = cls ? p_class_get_name(cls) : "?";
+        void *tr = invoke(g_getTransformM, obj, nullptr);
+        NSString *h = hierarchy(tr);
+        if (names.count < 120) {
+            NSString *key = [NSString stringWithFormat:@"%s:%@", cn, h];
+            if (![names containsObject:key]) [names addObject:key];
+        }
+        if (headish(h) && logged < 30) {
+            logged++;
+            float radius = 0, height = 0, dir = 0;
+            float center[3] = {0,0,0}, size[3] = {0,0,0};
+            bool ok = false;
+            bool enabled = get_bool(obj, g_colliderCls, "get_enabled", &ok);
+            if (strstr(cn, "SphereCollider")) {
+                radius = get_float(obj, cls, "get_radius", &ok);
+                get_vec3(obj, cls, "get_center", center);
+                NSLog(@"FFP2 p%d HEAD col=%s en=%d r=%.3f c=(%.2f,%.2f,%.2f) h=%@", pass, cn, enabled, radius, center[0], center[1], center[2], h);
+            } else if (strstr(cn, "CapsuleCollider")) {
+                radius = get_float(obj, cls, "get_radius", &ok);
+                height = get_float(obj, cls, "get_height", &ok);
+                dir = get_float(obj, cls, "get_direction", &ok);
+                get_vec3(obj, cls, "get_center", center);
+                NSLog(@"FFP2 p%d HEAD col=%s en=%d r=%.3f h=%.3f dir=%.0f c=(%.2f,%.2f,%.2f) h=%@", pass, cn, enabled, radius, height, dir, center[0], center[1], center[2], h);
+            } else if (strstr(cn, "BoxCollider")) {
+                get_vec3(obj, cls, "get_center", center);
+                get_vec3(obj, cls, "get_size", size);
+                NSLog(@"FFP2 p%d HEAD col=%s en=%d c=(%.2f,%.2f,%.2f) sz=(%.2f,%.2f,%.2f) h=%@", pass, cn, enabled, center[0], center[1], center[2], size[0], size[1], size[2], h);
+            } else {
+                NSLog(@"FFP2 p%d HEAD col=%s en=%d h=%@", pass, cn, enabled, h);
             }
         }
     }
-
-    if (n < 4096) {
-        g_cache[n] = tr;
-        g_cacheVal[n] = head ? 1 : 0;
-        g_cacheN = n + 1;
-    }
-    return head;
+    NSLog(@"FFP2 p%d total=%d logged=%d names=%@", pass, n, logged, [names componentsJoinedByString:@" | "]);
 }
 
-static Vector3 hook_get_position(void *self, void *method) {
-    Vector3 p = g_origGetPos(self, method);
-    if (is_head(self)) p.y += kHeadDropY;
-    return p;
-}
-
-static void wipe_group(NSString *group, CFStringRef cls) {
-    NSMutableDictionary *q = [NSMutableDictionary dictionary];
-    q[(__bridge id)kSecClass] = (__bridge id)cls;
-    q[(__bridge id)kSecReturnAttributes] = @YES;
-    q[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitAll;
-    q[(__bridge id)kSecAttrSynchronizable] = (__bridge id)kSecAttrSynchronizableAny;
-    if (group) q[(__bridge id)kSecAttrAccessGroup] = group;
-    CFTypeRef res = NULL;
-    OSStatus st = SecItemCopyMatching((__bridge CFDictionaryRef)q, &res);
-    NSLog(@"FFKEY query grp=%@ status=%d", group ?: @"<default>", (int)st);
-    if (st == errSecSuccess && res) {
-        NSArray *arr = (__bridge_transfer NSArray *)res;
-        for (NSDictionary *d in arr) {
-            NSLog(@"FFKEY item svc=%@ acct=%@ grp=%@", d[(__bridge id)kSecAttrService], d[(__bridge id)kSecAttrAccount], d[(__bridge id)kSecAttrAccessGroup]);
-        }
-    }
-    NSMutableDictionary *del = [NSMutableDictionary dictionary];
-    del[(__bridge id)kSecClass] = (__bridge id)cls;
-    del[(__bridge id)kSecAttrSynchronizable] = (__bridge id)kSecAttrSynchronizableAny;
-    if (group) del[(__bridge id)kSecAttrAccessGroup] = group;
-    OSStatus dst = SecItemDelete((__bridge CFDictionaryRef)del);
-    NSLog(@"FFKEY delete grp=%@ status=%d", group ?: @"<default>", (int)dst);
-}
-
-static void wipe_keychain(void) {
-    NSArray *groups = @[
-        @"CGBX93522Q.com.dts.freefireth.CGBX93522Q",
-        @"CGBX93522Q.com.dts.freefireth",
-        @"CGBX93522Q.com.liviu.freefirehead.CGBX93522Q",
-        @"CGBX93522Q.com.liviu.ffhead4.CGBX93522Q",
-        @"CGBX93522Q.com.liviu.ffhead5.CGBX93522Q",
-        @"CGBX93522Q.com.liviu.ffhead5",
-    ];
-    for (NSString *g in groups) {
-        wipe_group(g, kSecClassGenericPassword);
-        wipe_group(g, kSecClassInternetPassword);
-    }
-    wipe_group(nil, kSecClassGenericPassword);
-    wipe_group(nil, kSecClassInternetPassword);
-    NSLog(@"FFKEY done");
-}
-
-static void *init_thread(void *) {
-    // Ждём, пока Unity/IL2CPP полностью инициализируется.
+static void *probe_thread(void *) {
     sleep(6);
-
     while (!resolve_api()) usleep(200000);
     void *domain = p_domain_get();
     if (domain && p_thread_attach) p_thread_attach(domain);
-
-    Dl_info di;
-    if (!dladdr((void *)p_domain_get, &di) || !di.dli_fbase) return nullptr;
-    g_base = di.dli_fbase;
-
-    void *tcls = nullptr, *m = nullptr, *ocls = nullptr, *nm = nullptr;
-    while (!tcls) {
-        tcls = find_class("UnityEngine.CoreModule.dll", "UnityEngine", "Transform");
-        if (!tcls) tcls = find_class("UnityEngine.dll", "UnityEngine", "Transform");
-        if (!tcls) usleep(200000);
+    g_objectCls = find_class("UnityEngine.CoreModule.dll", "UnityEngine", "Object");
+    if (!g_objectCls) g_objectCls = find_class("UnityEngine.dll", "UnityEngine", "Object");
+    g_transformCls = find_class("UnityEngine.CoreModule.dll", "UnityEngine", "Transform");
+    if (!g_transformCls) g_transformCls = find_class("UnityEngine.dll", "UnityEngine", "Transform");
+    g_colliderCls = find_class("UnityEngine.PhysicsModule.dll", "UnityEngine", "Collider");
+    if (!g_colliderCls) g_colliderCls = find_class("UnityEngine.dll", "UnityEngine", "Collider");
+    if (!g_objectCls || !g_transformCls || !g_colliderCls) {
+        NSLog(@"FFP2 classes missing obj=%p tr=%p col=%p", g_objectCls, g_transformCls, g_colliderCls);
+        return nullptr;
     }
-    while (!m) {
-        m = p_class_get_method_from_name(tcls, "get_position", 0);
-        if (!m) usleep(200000);
+    g_getNameM = get_method(g_objectCls, "get_name", 0);
+    void *compCls = find_class("UnityEngine.CoreModule.dll", "UnityEngine", "Component");
+    if (!compCls) compCls = find_class("UnityEngine.dll", "UnityEngine", "Component");
+    g_getTransformM = get_method(compCls ? compCls : g_transformCls, "get_transform", 0);
+    if (!g_getTransformM) g_getTransformM = get_method(g_transformCls, "get_transform", 0);
+    g_getParentM = get_method(g_transformCls, "get_parent", 0);
+    g_findM = get_method(g_objectCls, "FindObjectsOfType", 1);
+    void *resCls = find_class("UnityEngine.CoreModule.dll", "UnityEngine", "Resources");
+    void *findAllM = resCls ? get_method(resCls, "FindObjectsOfTypeAll", 1) : nullptr;
+    NSLog(@"FFP2 init obj=%p tr=%p col=%p name=%p trM=%p par=%p find=%p findAll=%p", g_objectCls, g_transformCls, g_colliderCls, g_getNameM, g_getTransformM, g_getParentM, g_findM, findAllM);
+    if (!g_findM) g_findM = findAllM;
+    for (int pass = 0; pass < 12; pass++) {
+        probe_once(pass);
+        sleep(4);
     }
-    while (!ocls) {
-        ocls = find_class("UnityEngine.CoreModule.dll", "UnityEngine", "Object");
-        if (!ocls) ocls = find_class("UnityEngine.dll", "UnityEngine", "Object");
-        if (!ocls) usleep(200000);
-    }
-    while (!nm) {
-        nm = p_class_get_method_from_name(ocls, "get_name", 0);
-        if (!nm) usleep(200000);
-    }
-
-    void *nameFn = *(void **)nm;
-    if (!nameFn) return nullptr;
-
-    g_nameMethod = nm;
-    g_getNameFn = (void *(*)(void *, void *))nameFn;
-    g_origGetPos = (get_pos_t)((uint8_t *)g_base + kOrigTrampolineOff);
-    g_slot = (volatile void **)((uint8_t *)g_base + kSlotOff);
-
-    __atomic_store_n(g_slot, (void *)&hook_get_position, __ATOMIC_RELEASE);
+    NSLog(@"FFP2 done");
     return nullptr;
 }
 
 __attribute__((constructor)) static void setup(void) {
     pthread_t th;
-    pthread_create(&th, nullptr, init_thread, nullptr);
+    pthread_create(&th, nullptr, probe_thread, nullptr);
     pthread_detach(th);
 }
