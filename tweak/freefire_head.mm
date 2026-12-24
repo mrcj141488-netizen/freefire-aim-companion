@@ -407,8 +407,8 @@ static void ff_log_request(NSURLRequest *req, NSString *where) {
     [self ff_attestKey:keyID clientDataHash:hash completionHandler:^(NSData *att, NSError *err) {
         fflog([NSString stringWithFormat:@"ATTEST result len=%lu err=%@", (unsigned long)att.length, err]);
         ff_log_block(@"attestKeyCB", completionHandler);
-        ff_log_stack(@"attestKey completion");
-        if (completionHandler) completionHandler(att, err);
+        fflog(@"ATTEST callback DROPPED (blocking FairGuard continuation)");
+        // completionHandler(att, err);
     }];
 }
 - (void)ff_generateAssertion:(NSString *)keyID clientDataHash:(NSData *)hash completionHandler:(void (^)(NSData *assertionObject, NSError *error))completionHandler {
