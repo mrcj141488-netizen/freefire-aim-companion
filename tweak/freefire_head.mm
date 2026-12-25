@@ -229,6 +229,7 @@ static BOOL ff_probably_proto(const uint8_t *b, int32_t n) {
 }
 
 static void ff_sanitize_plain(uint8_t *p, int32_t n) {
+    if (1) return; // GGRE field is required by server; disabling removal
     if (kDiagMode != 1) return;
     for (int32_t i = 2; i + 6 <= n; i++) {
         if (p[i] == 0xd4 && p[i+1] == 0x03 && p[i+2] == 'G' && p[i+3] == 'G' && p[i+4] == 'R' && p[i+5] == 'E') {
