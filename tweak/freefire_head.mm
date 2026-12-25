@@ -385,26 +385,28 @@ static void ff_scan_log_window(const char *tag, const uint8_t *p, size_t len) {
     }
 }
 
+static volatile int g_scan_busy = 0;
 static void ff_scan_rw_keys(NSString *tag) {
+    if (__sync_lock_test_and_set(&g_scan_busy, 1)) { fflog([NSString stringWithFormat:@"KEYSCAN %@ SKIP busy", tag]); return; }
     g_keys_scanned++;
     fflog([NSString stringWithFormat:@"KEYSCAN %@ START (#%d)", tag, g_keys_scanned]);
     @autoreleasepool {
-        static const char *needles[] = {"\"nRoot\"", "\"nSimu\"", "\"nModify\"", "\"nAccel\"", "\"nRepack\"", "\"nResign\"", "\"nDebug\"", "\"thSigMatch\"", "\"defense\"", "\"score\"", "\"h\":\"", "\"cd\":\"", "reportIosPv", "\"roleId\"", "\"gameJson\"", "\"verifyUrl\"", "\"flags\"", "\"heartIndex\"", NULL};
+        static const char *needles[] = {"\"thSigMatch\"", "\"nRepack\"", "\"nRoot\"", "thSigMatch=", "thSigMatch:", "\"nRoot\":", "\"nSimu\"", NULL};
         vm_address_t addr = 0;
         vm_size_t scanned = 0;
         int wins = 0, hits = 0;
-        while (scanned < (vm_size_t)2600 * 1024 * 1024) {
+        while (scanned < (vm_size_t)1800 * 1024 * 1024) {
             vm_size_t size = 0;
             vm_region_basic_info_data_64_t info;
             mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
             mach_port_t object_name = MACH_PORT_NULL;
             kern_return_t kr = vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &object_name);
             if (kr != KERN_SUCCESS || size == 0) break;
-            if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size > 0x1000 && size <= (vm_size_t)512 * 1024 * 1024) {
+            if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size > 0x1000 && size <= (vm_size_t)160 * 1024 * 1024) {
                 const uint8_t *p = (const uint8_t *)(uintptr_t)addr;
                 size_t probe = size < 65536 ? (size_t)size : 65536;
-                BOOL isMeta = memmem(p, probe, "Assembly-CSharp", 15) != NULL || memmem(p, probe, "global-metadata", 15) != NULL;
-                if (!isMeta) {
+                BOOL skip = memmem(p, probe, "Assembly-CSharp", 15) != NULL || memmem(p, probe, "global-metadata", 15) != NULL || memmem(p, probe, "roleAccount", 11) != NULL || memmem(p, probe, "currentOffset", 13) != NULL;
+                if (!skip) {
                     for (int ni = 0; needles[ni]; ni++) {
                         const char *nd = needles[ni];
                         size_t nl = strlen(nd);
@@ -414,11 +416,11 @@ static void ff_scan_rw_keys(NSString *tag) {
                             if (!hit) break;
                             vm_size_t off = (vm_size_t)(hit - p);
                             hits++;
-                            if (wins < 16) {
-                                vm_size_t lo = off > 420 ? off - 420 : 0;
-                                vm_size_t hi = off + 960 < size ? off + 960 : size;
+                            if (wins < 12) {
+                                vm_size_t lo = off > 300 ? off - 300 : 0;
+                                vm_size_t hi = off + 900 < size ? off + 900 : size;
                                 size_t wlen = (size_t)(hi - lo);
-                                if (wlen > 1300) wlen = 1300;
+                                if (wlen > 1200) wlen = 1200;
                                 fflog([NSString stringWithFormat:@"KEYSCAN %@ needle=%s at=0x%llx reg=0x%llx/0x%llx", tag, nd, (unsigned long long)(addr + off), (unsigned long long)addr, (unsigned long long)size]);
                                 ff_scan_log_window(nd, p + lo, wlen);
                                 wins++;
@@ -428,13 +430,14 @@ static void ff_scan_rw_keys(NSString *tag) {
                             cur += adv; rem -= adv;
                         }
                     }
+                    scanned += size;
                 }
-                scanned += size;
             }
             addr += size;
         }
         fflog([NSString stringWithFormat:@"KEYSCAN %@ done hits=%d logged=%d scanned=%luMB", tag, hits, wins, (unsigned long)(scanned >> 20)]);
     }
+    __sync_lock_release(&g_scan_busy);
 }
 
 static void *ff_scan_delayed_thread(void *arg) {
@@ -580,8 +583,8 @@ static int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen
             }
             fflog([NSString stringWithFormat:@"CONNECT fd=%d %s:%d via %s+0x%lx", sockfd, buf, port, base, (unsigned long)off]);
             if (addr->sa_family == AF_INET && port == 443 && ((((uint32_t)ntohl(((const struct sockaddr_in *)addr)->sin_addr.s_addr)) >> 16) == 0xCA51)) {
-                ff_scan_later(60);
-                ff_scan_later(1500);
+                static time_t last = 0; time_t now = time(NULL);
+                if (now - last >= 2) { last = now; ff_scan_later(50); }
             }
         }
     }
@@ -853,7 +856,8 @@ static void ff_log_request(NSURLRequest *req, NSString *where) {
             ff_log_stack([NSString stringWithFormat:@"GINBODY %@", self.URL.path ?: @"?"]);
         } else if ([u containsString:@"CheckHackBehavior"]) {
             ff_dump_nsdata(@"CheckHackBehavior", body);
-            ff_scan_later(30);
+            static time_t lastchk = 0; time_t nowc = time(NULL);
+            if (nowc - lastchk >= 2) { lastchk = nowc; ff_scan_later(20); }
         }
     } @catch (NSException *e) {}
     [self ff_setHTTPBody:body];
@@ -1136,6 +1140,10 @@ static int my_stat(const char *path, void *buf) {
     { int si = ff_scinfo_index(path); if (si >= 0) { ff_scinfo_log("stat", si, ra); ff_stat_fill(buf, si); if (si == 7) { static int sched = 0; if (!sched++) ff_scan_later(1800); } return 0; } }
     if (ff_hide_path(path)) {
         static int c = 0; if (c++ < 20) ff_probe_log(@"HIDE_STAT", ra, [NSString stringWithFormat:@"%s", path]);
+        if (path && strstr(path, "embedded.mobileprovision")) {
+            uintptr_t off2 = 0;
+            if (ff_caller_unity(ra, &off2) && off2 == 0x96927e4) { static time_t lastb = 0; time_t nowb = time(NULL); if (nowb - lastb >= 2) { lastb = nowb; ff_scan_later(3); } }
+        }
         errno = ENOENT; return -1;
     }
     if (ff_suspicious_path(path) || ff_watch_path(path)) ff_probe_log(@"STAT", ra, [NSString stringWithFormat:@"%s", path]);
