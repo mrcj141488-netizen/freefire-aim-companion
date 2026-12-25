@@ -1131,6 +1131,60 @@ static void *my_dlsym(void *handle, const char *sym) {
     return r;
 }
 
+static void ff_hash_file(const char *path, char *md5out, char *sha1out) {
+    md5out[0] = 0; sha1out[0] = 0;
+    FILE *(*pf)(const char *, const char *) = orig_fopen ? orig_fopen : fopen;
+    FILE *f = pf(path, "rb");
+    if (!f) { snprintf(md5out, 16, "ERR"); snprintf(sha1out, 16, "ERR"); return; }
+    CC_MD5_CTX mctx; CC_SHA1_CTX sctx;
+    CC_MD5_Init(&mctx); CC_SHA1_Init(&sctx);
+    uint8_t *buf = (uint8_t *)malloc(1 << 20);
+    size_t n; unsigned long long total = 0;
+    while (buf && (n = fread(buf, 1, 1 << 20, f)) > 0) {
+        CC_MD5_Update(&mctx, buf, (CC_LONG)n);
+        CC_SHA1_Update(&sctx, buf, (CC_LONG)n);
+        total += n;
+    }
+    if (buf) free(buf);
+    fclose(f);
+    unsigned char md[16], sh[20];
+    CC_MD5_Final(md, &mctx); CC_SHA1_Final(sh, &sctx);
+    for (int i = 0; i < 16; i++) snprintf(md5out + i * 2, 3, "%02x", md[i]);
+    for (int i = 0; i < 20; i++) snprintf(sha1out + i * 2, 3, "%02x", sh[i]);
+}
+
+static void ff_diag_bundle_hashes(const char *in72) {
+    @autoreleasepool {
+        NSString *bundle = [[NSBundle mainBundle] bundlePath];
+        NSArray *rels = @[@"Info.plist", @"_CodeSignature/CodeResources",
+                          @"Frameworks/UnityFramework.framework/UnityFramework",
+                          @"Frameworks/UnityFramework.framework/_CodeSignature/CodeResources",
+                          @"Frameworks/UnityFramework.framework/Info.plist",
+                          @"embedded.mobileprovision", @"FreeFire",
+                          @"SC_Info/FreeFire.sinf", @"SC_Info/FreeFire.supf", @"SC_Info/FreeFire.supp",
+                          @"SC_Info/freefireth.supp", @"SC_Info/freefiremax.supp", @"SC_Info/Manifest.plist"];
+        for (NSString *rel in rels) {
+            NSString *full = [bundle stringByAppendingPathComponent:rel];
+            char md[64], sh[64];
+            ff_hash_file(full.UTF8String, md, sh);
+            fflog([NSString stringWithFormat:@"HASHFILE %@ md5=%s sha1=%s", rel, md, sh]);
+            if (in72) {
+                if (!strncmp(md, in72, 32)) fflog([NSString stringWithFormat:@"HASHMATCH %@ md5-part", rel]);
+                if (!strncmp(sh, in72 + 32, 40)) fflog([NSString stringWithFormat:@"HASHMATCH %@ sha1-part", rel]);
+            }
+        }
+        void *(*pdlsym)(void *, const char *) = orig_dlsym ? orig_dlsym : dlsym;
+        int (*pcsops)(pid_t, unsigned int, void *, size_t *) = (int (*)(pid_t, unsigned int, void *, size_t *))pdlsym(RTLD_DEFAULT, "csops");
+        if (pcsops) {
+            uint8_t cdh[64]; size_t sz = sizeof(cdh); memset(cdh, 0, sizeof(cdh));
+            int rr = pcsops(getpid(), 5, cdh, &sz);
+            fflog([NSString stringWithFormat:@"CSOPS cdhash rc=%d size=%zu hex=%@", rr, sz, ff_hexstr(cdh, sz < 64 ? sz : 64)]);
+        } else {
+            fflog(@"CSOPS not found");
+        }
+    }
+}
+
 static unsigned char *(*orig_CC_MD5)(const void *, CC_LONG, unsigned char *) = NULL;
 static unsigned char *my_CC_MD5(const void *data, CC_LONG len, unsigned char *md) {
     void *ra = __builtin_return_address(0); uintptr_t off = 0;
@@ -1165,6 +1219,7 @@ static unsigned char *my_CC_MD5(const void *data, CC_LONG len, unsigned char *md
             static int c72 = 0;
             if (c72 < 4) {
                 c72++;
+                ff_diag_bundle_hashes(showIn && len == 72 ? showIn : NULL);
                 ff_log_stack([NSString stringWithFormat:@"CC_MD5 72hex#%d", c72]);
                 if (data) {
                     uintptr_t a = (uintptr_t)data;
