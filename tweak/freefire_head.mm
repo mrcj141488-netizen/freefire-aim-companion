@@ -10,6 +10,7 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <CommonCrypto/CommonCryptor.h>
+#include <CommonCrypto/CommonDigest.h>
 #include <stdint.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -978,6 +979,69 @@ static int my_open(const char *path, int flags, ...) {
     return orig_open ? orig_open(path, flags, mode) : -1;
 }
 
+static unsigned char *(*orig_CC_MD5)(const void *, CC_LONG, unsigned char *) = NULL;
+static unsigned char *my_CC_MD5(const void *data, CC_LONG len, unsigned char *md) {
+    void *ra = __builtin_return_address(0); uintptr_t off = 0;
+    if (!orig_CC_MD5) orig_CC_MD5 = (typeof(orig_CC_MD5))dlsym(RTLD_DEFAULT, "CC_MD5");
+    unsigned char *r = orig_CC_MD5 ? orig_CC_MD5(data, len, md) : NULL;
+    static int cnt = 0;
+    if (cnt < 200 && ff_caller_unity(ra, &off)) {
+        cnt++;
+        char hex[65] = {0};
+        if (md) for (int i = 0; i < 16; i++) snprintf(hex + i*2, 3, "%02x", md[i]);
+        NSString *inp = @"?";
+        if (data) {
+            if (len <= 96) {
+                const uint8_t *b = (const uint8_t *)data; BOOL pr = YES;
+                for (CC_LONG i = 0; i < len; i++) if (b[i] < 32 || b[i] > 126) { pr = NO; break; }
+                if (pr) inp = [NSString stringWithFormat:@"'%.*s'", (int)len, (const char *)data];
+                else inp = ff_hexstr(b, len);
+            } else inp = [NSString stringWithFormat:@"<len=%u>", (unsigned)len];
+        }
+        ff_probe_log(@"CC_MD5", ra, [NSString stringWithFormat:@"in=%@ out=%s", inp, hex]);
+    }
+    return r;
+}
+
+static unsigned char *(*orig_CC_SHA1)(const void *, CC_LONG, unsigned char *) = NULL;
+static unsigned char *my_CC_SHA1(const void *data, CC_LONG len, unsigned char *md) {
+    void *ra = __builtin_return_address(0); uintptr_t off = 0;
+    if (!orig_CC_SHA1) orig_CC_SHA1 = (typeof(orig_CC_SHA1))dlsym(RTLD_DEFAULT, "CC_SHA1");
+    unsigned char *r = orig_CC_SHA1 ? orig_CC_SHA1(data, len, md) : NULL;
+    static int cnt = 0;
+    if (cnt < 100 && ff_caller_unity(ra, &off)) {
+        cnt++;
+        char hex[65] = {0};
+        if (md) for (int i = 0; i < 20; i++) snprintf(hex + i*2, 3, "%02x", md[i]);
+        ff_probe_log(@"CC_SHA1", ra, [NSString stringWithFormat:@"len=%u out=%s", (unsigned)len, hex]);
+    }
+    return r;
+}
+
+static unsigned char *(*orig_CC_SHA256)(const void *, CC_LONG, unsigned char *) = NULL;
+static unsigned char *my_CC_SHA256(const void *data, CC_LONG len, unsigned char *md) {
+    void *ra = __builtin_return_address(0); uintptr_t off = 0;
+    if (!orig_CC_SHA256) orig_CC_SHA256 = (typeof(orig_CC_SHA256))dlsym(RTLD_DEFAULT, "CC_SHA256");
+    unsigned char *r = orig_CC_SHA256 ? orig_CC_SHA256(data, len, md) : NULL;
+    static int cnt = 0;
+    if (cnt < 100 && ff_caller_unity(ra, &off)) {
+        cnt++;
+        char hex[65] = {0};
+        if (md) for (int i = 0; i < 32; i++) snprintf(hex + i*2, 3, "%02x", md[i]);
+        NSString *inp = @"?";
+        if (data) {
+            if (len <= 96) {
+                const uint8_t *b = (const uint8_t *)data; BOOL pr = YES;
+                for (CC_LONG i = 0; i < len; i++) if (b[i] < 32 || b[i] > 126) { pr = NO; break; }
+                if (pr) inp = [NSString stringWithFormat:@"'%.*s'", (int)len, (const char *)data];
+                else inp = ff_hexstr(b, len);
+            } else inp = [NSString stringWithFormat:@"<len=%u>", (unsigned)len];
+        }
+        ff_probe_log(@"CC_SHA256", ra, [NSString stringWithFormat:@"in=%@ out=%s", inp, hex]);
+    }
+    return r;
+}
+
 static void ff_swizzle(Class cls, SEL orig, SEL repl, BOOL classMethod) {
     if (!cls) return;
     Class target = classMethod ? object_getClass(cls) : cls;
@@ -1004,8 +1068,11 @@ static void setup_swizzles(void) {
             {"lstat", (void *)my_lstat, (void **)&orig_lstat},
             {"fopen", (void *)my_fopen, (void **)&orig_fopen},
             {"open", (void *)my_open, (void **)&orig_open},
+            {"CC_MD5", (void *)my_CC_MD5, (void **)&orig_CC_MD5},
+            {"CC_SHA1", (void *)my_CC_SHA1, (void **)&orig_CC_SHA1},
+            {"CC_SHA256", (void *)my_CC_SHA256, (void **)&orig_CC_SHA256},
         };
-        int brc = rebind_symbols(rb, 11);
+        int brc = rebind_symbols(rb, 14);
         fflog([NSString stringWithFormat:@"fishhook rc=%d", brc]);
         Class js = [NSJSONSerialization class];
         ff_swizzle(js, @selector(dataWithJSONObject:options:error:), @selector(ff_dataWithJSONObject:options:error:), YES);
