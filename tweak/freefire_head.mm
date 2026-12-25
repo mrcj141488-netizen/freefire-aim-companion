@@ -1522,8 +1522,6 @@ static void setup_swizzles(void) {
         Class js = [NSJSONSerialization class];
         ff_swizzle(js, @selector(dataWithJSONObject:options:error:), @selector(ff_dataWithJSONObject:options:error:), YES);
         ff_swizzle(js, @selector(writeJSONObject:toStream:options:error:), @selector(ff_writeJSONObject:toStream:options:error:), YES);
-            fflog([NSString stringWithFormat:@"MSHOOK ms1=%@ ms2=%@", NSStringFromClass(ms1), NSStringFromClass(ms2)]);
-        }
         ff_swizzle([NSMutableURLRequest class], @selector(setHTTPBody:), @selector(ff_setHTTPBody:), NO);
         Class us = [NSURLSession class];
         ff_swizzle(us, @selector(dataTaskWithRequest:completionHandler:), @selector(ff_dataTaskWithRequest:completionHandler:), NO);
