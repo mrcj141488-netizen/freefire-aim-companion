@@ -365,11 +365,38 @@ static void ff_install_crypto_hooks(void) {
     fflog([NSString stringWithFormat:@"MGHOOK patched TF=%lu TB=%lu origTF=%p origTB=%p", (unsigned long)a, (unsigned long)b, g_orig_TF, g_orig_TB]);
 }
 
+static IMP g_orig_GGP = NULL;
+static id ff_GGP_getFFSecurityInfo(id self, SEL _cmd) {
+    id r = g_orig_GGP ? ((id (*)(id, SEL))g_orig_GGP)(self, _cmd) : nil;
+    @autoreleasepool {
+        NSString *desc = r ? [r description] : @"nil";
+        if (desc.length > 1600) desc = [NSString stringWithFormat:@"%@...(len=%lu)", [desc substringToIndex:1600], (unsigned long)[r description].length];
+        fflog([NSString stringWithFormat:@"GGSEC class=%@ ret=%@", r ? NSStringFromClass([r class]) : @"nil", desc]);
+    }
+    return r;
+}
+
+static void ff_hook_ggp(void) {
+    Class cls = objc_getClass("GGP_Info");
+    if (!cls) { fflog(@"GGSEC class GGP_Info not found"); return; }
+    SEL sel = sel_registerName("GGP_getFFSecurityInfo");
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) m = class_getClassMethod(cls, sel);
+    if (!m) { fflog(@"GGSEC method not found"); return; }
+    const char *types = method_getTypeEncoding(m);
+    IMP imp = method_getImplementation(m);
+    Dl_info di; const char *base = "?"; uintptr_t off = 0;
+    if (dladdr((void *)imp, &di) && di.dli_fbase) { base = di.dli_fname ? strrchr(di.dli_fname, '/') + 1 : "?"; off = (uintptr_t)imp - (uintptr_t)di.dli_fbase; }
+    fflog([NSString stringWithFormat:@"GGSEC hooking %s types=%s imp=%s+0x%lx", class_getName(cls), types ? types : "?", base, (unsigned long)off]);
+    g_orig_GGP = method_setImplementation(m, (IMP)ff_GGP_getFFSecurityInfo);
+}
+
 static void *init_thread(void *) {
     sleep(6);
     while (!resolve_api()) usleep(200000);
     void *domain = p_domain_get();
     if (domain && p_thread_attach) p_thread_attach(domain);
+    ff_hook_ggp();
     ff_install_crypto_hooks();
 
     g_objectCls = find_class("UnityEngine.CoreModule.dll", "UnityEngine", "Object");
