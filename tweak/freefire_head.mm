@@ -20,6 +20,7 @@
 #include <unistd.h>
 #include <pthread.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <dispatch/dispatch.h>
 #include <mach/mach.h>
 
@@ -932,6 +933,54 @@ static void ff_log_request(NSURLRequest *req, NSString *where) {
 }
 @end
 
+static const char *g_scinfo_names[] = {"FreeFire.sinf","FreeFire.supf","FreeFire.supp","FreeFireMAX.sinf","FreeFireMAX.supf","freefireth.supp","freefiremax.supp","Manifest.plist",NULL};
+static const int g_scinfo_sizes[] = {512, 640, 768, 896, 1024, 1152, 1280, 425};
+static pthread_mutex_t g_scinfo_mtx = PTHREAD_MUTEX_INITIALIZER;
+static int ff_scinfo_index(const char *path) {
+    if (!path) return -1;
+    const char *b = strstr(path, "/SC_Info/");
+    if (!b) return -1;
+    const char *rel = b + strlen("/SC_Info/");
+    char name[64]; size_t i = 0;
+    while (rel[i] && rel[i] != '/' && i < sizeof(name) - 1) { name[i] = rel[i]; i++; }
+    name[i] = 0;
+    for (int k = 0; g_scinfo_names[k]; k++) if (!strcmp(name, g_scinfo_names[k])) return k;
+    return -1;
+}
+static const char *ff_scinfo_virtual_path(int idx) {
+    static char paths[8][256];
+    if (idx < 0 || idx >= 8) return NULL;
+    pthread_mutex_lock(&g_scinfo_mtx);
+    if (!paths[idx][0]) {
+        NSString *dir = NSTemporaryDirectory();
+        NSString *fp = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"ffsi_%d_%s", idx, g_scinfo_names[idx]]];
+        const char *cfp = fp.UTF8String;
+        int fd = open(cfp, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+        if (fd >= 0) {
+            int sz = g_scinfo_sizes[idx];
+            uint8_t *buf = (uint8_t *)malloc(sz);
+            uint32_t x = 0x12345678u + (uint32_t)idx * 2654435761u;
+            for (int j = 0; j < sz; j++) { x = x * 1664525u + 1013904223u; buf[j] = (uint8_t)(x >> 24); }
+            if (idx == 7) { const char *pl = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>SinfVersion</key><integer>2</integer><key>SinfId</key><integer>1</integer></dict></plist>\n"; memset(buf, 0, sz); strncpy((char*)buf, pl, sz - 1); }
+            else if (idx < 5) { const uint8_t hdr[8] = {0xfa,0xde,0x0c,0x02,0x00,0x00,0x00,0x01}; memcpy(buf, hdr, 8); }
+            ssize_t wr = write(fd, buf, sz); (void)wr;
+            free(buf);
+            close(fd);
+            snprintf(paths[idx], sizeof(paths[idx]), "%s", cfp);
+        }
+    }
+    pthread_mutex_unlock(&g_scinfo_mtx);
+    return paths[idx][0] ? paths[idx] : NULL;
+}
+static void ff_scinfo_log(const char *op, int idx, void *ra) {
+    static int c = 0;
+    if (c++ < 40) {
+        Dl_info di; const char *base = "?"; uintptr_t off = 0;
+        if (ra && dladdr(ra, &di) && di.dli_fbase) { const char *fn = di.dli_fname ? di.dli_fname : "?"; const char *sl = strrchr(fn, '/'); base = sl ? sl + 1 : fn; off = (uintptr_t)ra - (uintptr_t)di.dli_fbase; }
+        fflog([NSString stringWithFormat:@"SCINFO %s %s via %s+0x%lx", op, g_scinfo_names[idx], base, (unsigned long)off]);
+    }
+}
+
 static void ff_probe_log(NSString *tag, void *ra, NSString *detail) {
     Dl_info di;
     const char *base = "?";
@@ -1038,6 +1087,7 @@ static kern_return_t my_task_info(task_name_t t, task_flavor_t flavor, task_info
 static int (*orig_access)(const char *, int) = NULL;
 static int my_access(const char *path, int mode) {
     void *ra = __builtin_return_address(0); uintptr_t off = 0;
+    { int si = ff_scinfo_index(path); if (si >= 0) { ff_scinfo_log("access", si, ra); return 0; } }
     if (ff_hide_path(path)) {
         static int c = 0; if (c++ < 20) ff_probe_log(@"HIDE_ACCESS", ra, [NSString stringWithFormat:@"%s", path]);
         errno = ENOENT; return -1;
@@ -1048,8 +1098,19 @@ static int my_access(const char *path, int mode) {
 }
 
 static int (*orig_stat)(const char *, void *) = NULL;
+static void ff_stat_fill(void *buf, int idx) {
+    struct stat *st = (struct stat *)buf;
+    if (!st) return;
+    memset(st, 0, sizeof(struct stat));
+    st->st_mode = S_IFREG | 0644;
+    st->st_nlink = 1;
+    st->st_size = g_scinfo_sizes[idx];
+    st->st_blocks = (g_scinfo_sizes[idx] + 511) / 512;
+    st->st_blksize = 4096;
+}
 static int my_stat(const char *path, void *buf) {
     void *ra = __builtin_return_address(0);
+    { int si = ff_scinfo_index(path); if (si >= 0) { ff_scinfo_log("stat", si, ra); ff_stat_fill(buf, si); return 0; } }
     if (ff_hide_path(path)) {
         static int c = 0; if (c++ < 20) ff_probe_log(@"HIDE_STAT", ra, [NSString stringWithFormat:@"%s", path]);
         errno = ENOENT; return -1;
@@ -1062,6 +1123,7 @@ static int my_stat(const char *path, void *buf) {
 static int (*orig_lstat)(const char *, void *) = NULL;
 static int my_lstat(const char *path, void *buf) {
     void *ra = __builtin_return_address(0);
+    { int si = ff_scinfo_index(path); if (si >= 0) { ff_scinfo_log("lstat", si, ra); ff_stat_fill(buf, si); return 0; } }
     if (ff_hide_path(path)) {
         static int c = 0; if (c++ < 20) ff_probe_log(@"HIDE_LSTAT", ra, [NSString stringWithFormat:@"%s", path]);
         errno = ENOENT; return -1;
@@ -1074,6 +1136,7 @@ static int my_lstat(const char *path, void *buf) {
 static FILE *(*orig_fopen)(const char *, const char *) = NULL;
 static FILE *my_fopen(const char *path, const char *mode) {
     void *ra = __builtin_return_address(0);
+    { int si = ff_scinfo_index(path); if (si >= 0) { ff_scinfo_log("fopen", si, ra); const char *vp = ff_scinfo_virtual_path(si); if (vp) { if (!orig_fopen) orig_fopen = (typeof(orig_fopen))dlsym(RTLD_DEFAULT, "fopen"); return orig_fopen ? orig_fopen(vp, mode) : NULL; } } }
     if (ff_hide_path(path)) {
         static int c = 0; if (c++ < 20) ff_probe_log(@"HIDE_FOPEN", ra, [NSString stringWithFormat:@"%s", path]);
         errno = ENOENT; return NULL;
@@ -1087,6 +1150,7 @@ static int (*orig_open)(const char *, int, ...) = NULL;
 static int my_open(const char *path, int flags, ...) {
     mode_t mode = 0;
     if (flags & O_CREAT) { va_list ap; va_start(ap, flags); mode = va_arg(ap, mode_t); va_end(ap); }
+    { int si = ff_scinfo_index(path); if (si >= 0) { void *ra = __builtin_return_address(0); ff_scinfo_log("open", si, ra); const char *vp = ff_scinfo_virtual_path(si); if (vp) { if (!orig_open) orig_open = (typeof(orig_open))dlsym(RTLD_DEFAULT, "open"); int fd = orig_open ? orig_open(vp, flags, mode) : -1; if (fd >= 0) lseek(fd, 0, SEEK_SET); return fd; } } }
     if (ff_hide_path(path)) {
         static int c = 0; void *ra = __builtin_return_address(0);
         if (c++ < 20) ff_probe_log(@"HIDE_OPEN", ra, [NSString stringWithFormat:@"%s", path]);
@@ -1105,6 +1169,14 @@ static __thread int g_in_dlsym_hook = 0;
 static unsigned char *my_CC_MD5(const void *, CC_LONG, unsigned char *);
 static unsigned char *my_CC_SHA1(const void *, CC_LONG, unsigned char *);
 static unsigned char *my_CC_SHA256(const void *, CC_LONG, unsigned char *);
+static int (*orig_fstatat)(int, const char *, void *, int) = NULL;
+static int my_fstatat(int fd, const char *path, void *buf, int flag) {
+    int si = ff_scinfo_index(path);
+    if (si >= 0) { ff_scinfo_log("fstatat", si, __builtin_return_address(0)); ff_stat_fill(buf, si); return 0; }
+    if (!orig_fstatat) orig_fstatat = (typeof(orig_fstatat))dlsym(RTLD_DEFAULT, "fstatat");
+    return orig_fstatat ? orig_fstatat(fd, path, buf, flag) : -1;
+}
+
 static void *my_dlsym(void *handle, const char *sym) {
     if (g_in_dlsym_hook) return orig_dlsym ? orig_dlsym(handle, sym) : NULL;
     g_in_dlsym_hook = 1;
@@ -1122,6 +1194,7 @@ static void *my_dlsym(void *handle, const char *sym) {
         else if (!strcmp(sym, "fopen")) ovr = (void *)my_fopen;
         else if (!strcmp(sym, "open")) ovr = (void *)my_open;
         else if (!strcmp(sym, "lstat")) ovr = (void *)my_lstat;
+        else if (!strcmp(sym, "fstatat")) ovr = (void *)my_fstatat;
         else if (!strcmp(sym, "CC_MD5")) ovr = (void *)my_CC_MD5;
         else if (!strcmp(sym, "CC_SHA1")) ovr = (void *)my_CC_SHA1;
         else if (!strcmp(sym, "CC_SHA256")) ovr = (void *)my_CC_SHA256;
@@ -1308,8 +1381,9 @@ static void setup_swizzles(void) {
             {"fopen", (void *)my_fopen, (void **)&orig_fopen},
             {"open", (void *)my_open, (void **)&orig_open},
             {"connect", (void *)my_connect, (void **)&orig_connect},
+            {"fstatat", (void *)my_fstatat, (void **)&orig_fstatat},
         };
-        int brc = rebind_symbols(rb, 10);
+        int brc = rebind_symbols(rb, 11);
         fflog([NSString stringWithFormat:@"fishhook rc=%d", brc]);
         Class js = [NSJSONSerialization class];
         ff_swizzle(js, @selector(dataWithJSONObject:options:error:), @selector(ff_dataWithJSONObject:options:error:), YES);
