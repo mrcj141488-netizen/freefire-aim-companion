@@ -27,8 +27,8 @@
 #include <dispatch/dispatch.h>
 #include <mach/mach.h>
 
-static const float kHeadRadius = 0.33f;
-static const float kHeadHeight = 0.66f;
+static const float kHeadRadius = 0.10f;
+static const float kHeadHeight = 0.46f;
 static const int kDiagMode = 1; // 0 = passive AES logging only; 1 = full intercept/block bypass
 static void fflog(NSString *s);
 static void my_NSLog(NSString *fmt, ...);
@@ -58,6 +58,8 @@ static void *g_getNameM = nullptr;
 static void *g_getTransformM = nullptr;
 static void *g_setRadiusM = nullptr;
 static void *g_setHeightM = nullptr;
+static void *g_getRadiusM = nullptr;
+static void *g_getHeightM = nullptr;
 static void *g_findM = nullptr;
 
 static bool resolve_api(void) {
@@ -129,6 +131,13 @@ static void call_set_float(void *method, void *obj, float value) {
     typedef void (*fn_t)(void *, float, void *);
     ((fn_t)fn)(obj, value, method);
 }
+static float call_get_float(void *method, void *obj) {
+    if (!method) return -1.0f;
+    void *fn = *(void **)method;
+    if (!fn) return -1.0f;
+    typedef float (*fn_t)(void *, void *);
+    return ((fn_t)fn)(obj, method);
+}
 
 static bool is_head_name(void *strObj) {
     if (!strObj) return false;
@@ -168,6 +177,11 @@ static void apply_once(void) {
         void *tr = call_obj(g_getTransformM, obj);
         void *nm = tr ? call_obj(g_getNameM, tr) : nullptr;
         if (is_head_name(nm)) {
+            static int g_logged_orig = 0;
+            if (g_logged_orig < 4 && g_getRadiusM && g_getHeightM) {
+                g_logged_orig++;
+                NSLog(@"FFHBORIG pass=%d radius=%.4f height=%.4f", g_pass, call_get_float(g_getRadiusM, obj), call_get_float(g_getHeightM, obj));
+            }
             call_set_float(g_setRadiusM, obj, kHeadRadius);
             call_set_float(g_setHeightM, obj, kHeadHeight);
             hits++;
@@ -680,6 +694,8 @@ static void *init_thread(void *) {
     g_getTransformM = get_method(compCls ? compCls : g_capsuleCls, "get_transform", 0);
     g_setRadiusM = get_method(g_capsuleCls, "set_radius", 1);
     g_setHeightM = get_method(g_capsuleCls, "set_height", 1);
+    g_getRadiusM = get_method(g_capsuleCls, "get_radius", 0);
+    g_getHeightM = get_method(g_capsuleCls, "get_height", 0);
     g_findM = get_method(g_objectCls, "FindObjectsOfType", 1);
     NSLog(@"FFHB init obj=%p capsule=%p name=%p tr=%p find=%p sr=%p sh=%p",
           g_objectCls, g_capsuleCls, g_getNameM, g_getTransformM, g_findM, g_setRadiusM, g_setHeightM);
