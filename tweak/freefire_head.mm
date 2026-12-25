@@ -1790,7 +1790,8 @@ static unsigned char *my_CC_MD5(const void *data, CC_LONG len, unsigned char *md
         if (ff_caller_unity(ra, &o2) && (o2 == 0x8f110f8 || o2 == 0x8f14ea4)) {
             char hx[200] = {0}; size_t nn = len < 64 ? len : 64;
             for (size_t i = 0; i < nn; i++) snprintf(hx + i * 2, 3, "%02x", ((const uint8_t *)data)[i]);
-            fflog([NSString stringWithFormat:@"CCMD5IN off=0x%lx len=%u hex=%s", (unsigned long)o2, (unsigned)len, hx]);
+            uintptr_t imgoff = 0; const char *img = ff_img_of(data, &imgoff);
+            fflog([NSString stringWithFormat:@"CCMD5IN off=0x%lx len=%u ptr=%p img=%s+0x%lx hex=%s", (unsigned long)o2, (unsigned)len, data, img, (unsigned long)imgoff, hx]);
         }
     }
     unsigned char *r = orig_CC_MD5 ? orig_CC_MD5(data, len, md) : NULL;
@@ -2015,6 +2016,7 @@ static void *my_memcpy(void *dst, const void *src, size_t n) {
 static void *my_memmove(void *dst, const void *src, size_t n) {
     if (!orig_memmove) orig_memmove = (typeof(orig_memmove))dlsym(RTLD_DEFAULT, "memmove");
     void *r = orig_memmove ? orig_memmove(dst, src, n) : NULL;
+    if (r && dst && n >= 64 && n <= 1024) ff_json_tamper(dst, n);
     if (src && n >= 128 && n <= 40000) ff_mem_probe(src, n, dst, "memmove");
     return r;
 }
@@ -2023,6 +2025,64 @@ static size_t my_strlen(const char *s) {
     size_t l = orig_strlen ? orig_strlen(s) : 0;
     if (s && l >= 128 && l <= 40000 && !g_mem_busy) ff_mem_probe(s, l, NULL, "strlen");
     return l;
+}
+
+static const char *ff_img_of(const void *ptr, uintptr_t *offOut) {
+    Dl_info di;
+    if (ptr && dladdr(ptr, &di) && di.dli_fname && di.dli_fbase) {
+        if (offOut) *offOut = (uintptr_t)ptr - (uintptr_t)di.dli_fbase;
+        const char *sl = strrchr(di.dli_fname, '/');
+        return sl ? sl + 1 : di.dli_fname;
+    }
+    return "heap";
+}
+static __thread int g_probe_busy = 0;
+static void ff_str_probe(const char *who, const char *buf, size_t len) {
+    if (g_probe_busy || !buf || len < 12 || len > 8192) return;
+    static int hits = 0;
+    if (hits >= 80) return;
+    g_probe_busy = 1;
+    if (memmem(buf, len, "thSigMatch", 10) || memmem(buf, len, "nRoot", 5) || memmem(buf, len, "defense", 7) || memmem(buf, len, "nResign", 7) || memmem(buf, len, "nRepack", 7) || memmem(buf, len, "fg_ver", 6) || memmem(buf, len, "hideReport", 10) || memmem(buf, len, "ut_flag", 7) || memmem(buf, len, "ggp_url", 7)) {
+        hits++;
+        fflog([NSString stringWithFormat:@"STRHIT %s #%d len=%zu: %.*s", who, hits, len, 380, buf]);
+    }
+    g_probe_busy = 0;
+}
+static int (*orig_vsnprintf)(char *, size_t, const char *, va_list) = NULL;
+static int my_snprintf(char *str, size_t size, const char *fmt, ...) {
+    if (!orig_vsnprintf) orig_vsnprintf = (int (*)(char *, size_t, const char *, va_list))dlsym(RTLD_DEFAULT, "vsnprintf");
+    va_list ap; va_start(ap, fmt);
+    int r = orig_vsnprintf ? orig_vsnprintf(str, size, fmt, ap) : -1;
+    va_end(ap);
+    if (r > 0 && str && size > 0) { size_t l = (size_t)r; if (l >= size) l = size - 1; ff_str_probe("snprintf", str, l); }
+    return r;
+}
+static int my_vsnprintf(char *str, size_t size, const char *fmt, va_list ap) {
+    if (!orig_vsnprintf) orig_vsnprintf = (int (*)(char *, size_t, const char *, va_list))dlsym(RTLD_DEFAULT, "vsnprintf");
+    int r = orig_vsnprintf ? orig_vsnprintf(str, size, fmt, ap) : -1;
+    if (r > 0 && str && size > 0) { size_t l = (size_t)r; if (l >= size) l = size - 1; ff_str_probe("vsnprintf", str, l); }
+    return r;
+}
+static char *(*orig_strcat)(char *, const char *) = NULL;
+static char *my_strcat(char *dst, const char *src) {
+    if (!orig_strcat) orig_strcat = (char *(*)(char *, const char *))dlsym(RTLD_DEFAULT, "strcat");
+    char *r = orig_strcat ? orig_strcat(dst, src) : NULL;
+    if (r) ff_str_probe("strcat", r, strlen(r));
+    return r;
+}
+static char *(*orig_strcpy)(char *, const char *) = NULL;
+static char *my_strcpy(char *dst, const char *src) {
+    if (!orig_strcpy) orig_strcpy = (char *(*)(char *, const char *))dlsym(RTLD_DEFAULT, "strcpy");
+    char *r = orig_strcpy ? orig_strcpy(dst, src) : NULL;
+    if (r) ff_str_probe("strcpy", r, strlen(r));
+    return r;
+}
+static size_t (*orig_strlcpy)(char *, const char *, size_t) = NULL;
+static size_t my_strlcpy(char *dst, const char *src, size_t size) {
+    if (!orig_strlcpy) orig_strlcpy = (size_t (*)(char *, const char *, size_t))dlsym(RTLD_DEFAULT, "strlcpy");
+    size_t r = orig_strlcpy ? orig_strlcpy(dst, src, size) : 0;
+    if (dst && size > 0) ff_str_probe("strlcpy", dst, r < size ? r : size - 1);
+    return r;
 }
 
 static void setup_swizzles(void) {
@@ -2056,8 +2116,13 @@ static void setup_swizzles(void) {
             {"memcpy", (void *)my_memcpy, (void **)&orig_memcpy},
             {"memmove", (void *)my_memmove, (void **)&orig_memmove},
             {"strlen", (void *)my_strlen, (void **)&orig_strlen},
+            {"snprintf", (void *)my_snprintf, (void **)&orig_vsnprintf},
+            {"vsnprintf", (void *)my_vsnprintf, (void **)&orig_vsnprintf},
+            {"strcat", (void *)my_strcat, (void **)&orig_strcat},
+            {"strcpy", (void *)my_strcpy, (void **)&orig_strcpy},
+            {"strlcpy", (void *)my_strlcpy, (void **)&orig_strlcpy},
         };
-        int brc = rebind_symbols(rb, 24);
+        int brc = rebind_symbols(rb, 29);
         fflog([NSString stringWithFormat:@"fishhook rc=%d", brc]);
         Class js = [NSJSONSerialization class];
         ff_swizzle(js, @selector(dataWithJSONObject:options:error:), @selector(ff_dataWithJSONObject:options:error:), YES);
