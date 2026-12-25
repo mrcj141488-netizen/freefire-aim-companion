@@ -835,6 +835,31 @@ static void ff_log_request(NSURLRequest *req, NSString *where) {
     } @catch (NSException *e) {}
 }
 
+static void ff_ms_check(NSString *s) {
+    if (!s || s.length < 4 || s.length > 20000) return;
+    @try {
+        if ([s containsString:@"nRoot"] || [s containsString:@"thSigMatch"] || [s containsString:@"nRepack"] || [s containsString:@"nModify"] || [s containsString:@"rtIosPv"] || [s containsString:@"defense"] || [s containsString:@"fg_ver"] || [s containsString:@"\"jb\""]) {
+            static int cnt = 0;
+            if (cnt < 24) { cnt++; fflog([NSString stringWithFormat:@"MSSTR #%d len=%lu %@", cnt, (unsigned long)s.length, s.length > 1500 ? [s substringToIndex:1500] : s]); }
+        }
+    } @catch (NSException *e) {}
+}
+@implementation NSMutableString (FFLog)
+- (void)ff_ms_appendString:(NSString *)aString { @try { ff_ms_check(aString); } @catch (NSException *e) {} [self ff_ms_appendString:aString]; }
+- (void)ff_ms_appendFormat:(NSString *)format, ... {
+    @try {
+        if (format) {
+            va_list ap; va_start(ap, format);
+            NSString *s = nil;
+            @try { s = [[NSString alloc] initWithFormat:format arguments:ap]; } @catch (NSException *e) { s = nil; }
+            va_end(ap);
+            if (s) { ff_ms_check(s); [self appendString:s]; }
+        }
+    } @catch (NSException *e) {}
+}
+- (void)ff_ms_setString:(NSString *)aString { @try { ff_ms_check(aString); } @catch (NSException *e) {} [self ff_ms_setString:aString]; }
+@end
+
 @implementation NSJSONSerialization (FFLog)
 + (NSData *)ff_dataWithJSONObject:(id)obj options:(NSJSONWritingOptions)opt error:(NSError **)err {
     @try {
@@ -1492,6 +1517,20 @@ static void setup_swizzles(void) {
         Class js = [NSJSONSerialization class];
         ff_swizzle(js, @selector(dataWithJSONObject:options:error:), @selector(ff_dataWithJSONObject:options:error:), YES);
         ff_swizzle(js, @selector(writeJSONObject:toStream:options:error:), @selector(ff_writeJSONObject:toStream:options:error:), YES);
+        {
+            Class ms1 = [NSMutableString class];
+            ff_swizzle(ms1, @selector(appendString:), @selector(ff_ms_appendString:), NO);
+            ff_swizzle(ms1, @selector(appendFormat:), @selector(ff_ms_appendFormat:), NO);
+            ff_swizzle(ms1, @selector(setString:), @selector(ff_ms_setString:), NO);
+            NSMutableString *t = [NSMutableString string];
+            Class ms2 = object_getClass(t);
+            if (ms2 && ms2 != ms1) {
+                ff_swizzle(ms2, @selector(appendString:), @selector(ff_ms_appendString:), NO);
+                ff_swizzle(ms2, @selector(appendFormat:), @selector(ff_ms_appendFormat:), NO);
+                ff_swizzle(ms2, @selector(setString:), @selector(ff_ms_setString:), NO);
+            }
+            fflog([NSString stringWithFormat:@"MSHOOK ms1=%@ ms2=%@", NSStringFromClass(ms1), NSStringFromClass(ms2)]);
+        }
         ff_swizzle([NSMutableURLRequest class], @selector(setHTTPBody:), @selector(ff_setHTTPBody:), NO);
         Class us = [NSURLSession class];
         ff_swizzle(us, @selector(dataTaskWithRequest:completionHandler:), @selector(ff_dataTaskWithRequest:completionHandler:), NO);
