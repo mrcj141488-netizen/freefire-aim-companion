@@ -736,7 +736,8 @@ static void ff_log_stack(NSString *tag) {
 
 static time_t g_t0 = 0;
 static int ff_uptime(void) { return g_t0 ? (int)(time(NULL) - g_t0) : 0; }
-static const char *g_needles[] = {"thSigMatch","nRoot","nRepack","nResign","nModify","nSimu","nAccel","nDebug","defense","fg_ver","comSigVer","packName","roleAccount","rtIosPv","hideReport","ut_flag","ggp_url","\"jb\"",NULL};
+static const char *g_needles[] = {"\"thSigMatch\"","\"nRoot\"","\"nRepack\"","\"nResign\"","\"nModify\"","\"nSimu\"","\"nDebug\"","\"nAccel\"","\"defense\"","\"fg_ver\"","\"packName\"","\"roleAccount\"","\"rtIosPv\"","\"hideReport\"","\"ut_flag\"","\"ggp_url\"","\"jb\"",NULL};
+static const uint8_t g_hexpat[3][4] = {{0xd3,0xf9,0x48,0xa2},{0xdb,0x34,0x92,0x3e},{0xc5,0x6f,0xb7,0x3a}};
 static void ff_mem_scan(NSString *tag, int maxwins) {
     static int busy = 0;
     if (__sync_lock_test_and_set(&busy, 1)) return;
@@ -747,10 +748,11 @@ static void ff_mem_scan(NSString *tag, int maxwins) {
         vm_size_t size = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj = MACH_PORT_NULL;
         kern_return_t kr = vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &obj);
         if (kr != KERN_SUCCESS || size == 0) break;
-        if ((info.protection & VM_PROT_READ) && size > 0x1000 && size < (vm_size_t)(900ull * 1024 * 1024)) {
+        if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size > 0x2000 && size < (vm_size_t)(900ull * 1024 * 1024)) {
             uintptr_t start = (uintptr_t)addr, end = start + size;
             if (!(hi && start < hi && end > lo)) {
                 const uint8_t *p = (const uint8_t *)start;
+                scanned += (long)(size >> 20);
                 for (int ni = 0; g_needles[ni] && wins < maxwins; ni++) {
                     const char *nd = g_needles[ni]; size_t nl = strlen(nd);
                     size_t pos = 0;
@@ -759,16 +761,28 @@ static void ff_mem_scan(NSString *tag, int maxwins) {
                         if (!hit) break;
                         size_t off = (size_t)(hit - p);
                         wins++;
-                        size_t wlo = off > 500 ? off - 500 : 0;
-                        size_t whi = off + 1000 < size ? off + 1000 : size;
-                        size_t wlen = whi - wlo;
+                        size_t wlo = off > 900 ? off - 900 : 0;
+                        size_t wlen = (size - wlo) > 1800 ? 1800 : (size - wlo);
                         fflog([NSString stringWithFormat:@"MSCAN %@ needle=%s addr=0x%llx win=%zu up=%d", tag, nd, (unsigned long long)(start + off), wlen, ff_uptime()]);
-                        ff_dump_bytes([NSString stringWithFormat:@"MSCANHEX %@ %s", tag, nd], p + wlo, (int32_t)(wlen > 1620 ? 1620 : wlen));
+                        ff_dump_bytes([NSString stringWithFormat:@"MSCANHEX %@ %s", tag, nd], p + wlo, (int32_t)wlen);
+                        pos = off + 1;
+                    }
+                }
+                for (int hi2 = 0; hi2 < 3 && wins < maxwins; hi2++) {
+                    size_t pos = 0;
+                    while (pos + 4 < size && wins < maxwins) {
+                        const uint8_t *hit = (const uint8_t *)memmem(p + pos, size - pos, g_hexpat[hi2], 4);
+                        if (!hit) break;
+                        size_t off = (size_t)(hit - p);
+                        wins++;
+                        size_t wlo = off > 900 ? off - 900 : 0;
+                        size_t wlen = (size - wlo) > 1800 ? 1800 : (size - wlo);
+                        fflog([NSString stringWithFormat:@"MSCANP %@ pat=%02x%02x%02x%02x addr=0x%llx win=%zu up=%d", tag, g_hexpat[hi2][0], g_hexpat[hi2][1], g_hexpat[hi2][2], g_hexpat[hi2][3], (unsigned long long)(start + off), wlen, ff_uptime()]);
+                        ff_dump_bytes([NSString stringWithFormat:@"MSCANPHEX %@", tag], p + wlo, (int32_t)wlen);
                         pos = off + 1;
                     }
                 }
             }
-            scanned += (long)(size >> 20);
         }
         addr += size;
     }
@@ -778,11 +792,13 @@ static void ff_mem_scan(NSString *tag, int maxwins) {
 static void *ff_scan_thread(void *arg) {
     const char *tag = (const char *)arg;
     usleep(60000);
-    { @autoreleasepool { ff_mem_scan([NSString stringWithFormat:@"%s+60ms", tag], 5); } }
+    { @autoreleasepool { ff_mem_scan([NSString stringWithFormat:@"%s+60ms", tag], 16); } }
     sleep(1);
-    { @autoreleasepool { ff_mem_scan([NSString stringWithFormat:@"%s+1s", tag], 5); } }
+    { @autoreleasepool { ff_mem_scan([NSString stringWithFormat:@"%s+1s", tag], 16); } }
     sleep(2);
-    { @autoreleasepool { ff_mem_scan([NSString stringWithFormat:@"%s+3s", tag], 5); } }
+    { @autoreleasepool { ff_mem_scan([NSString stringWithFormat:@"%s+3s", tag], 16); } }
+    sleep(3);
+    { @autoreleasepool { ff_mem_scan([NSString stringWithFormat:@"%s+6s", tag], 16); } }
     return NULL;
 }
 
@@ -847,7 +863,7 @@ static CCCryptorStatus my_CCCrypt(CCOperation op, CCAlgorithm alg, CCOptions opt
             fflog([NSString stringWithFormat:@"CCCrypt op=%d alg=%u opt=%u klen=%zu key=%s iv=%s inlen=%zu head=%s @%s+0x%lx", (int)op, (unsigned)alg, (unsigned)options, keyLength, khex, ihex, dataInLength, phex, base, (unsigned long)off]);
         }
     }
-    int bigcc = (dataInLength >= 200 && dataInLength <= 65536);
+    int bigcc = 0;
     if (bigcc) {
         void *ra = __builtin_return_address(0); Dl_info di; const char *base = "?"; uintptr_t off = 0;
         if (ra && dladdr(ra, &di) && di.dli_fbase) { const char *fn = di.dli_fname ? di.dli_fname : "?"; const char *sl = strrchr(fn, '/'); base = sl ? sl + 1 : fn; off = (uintptr_t)ra - (uintptr_t)di.dli_fbase; }
