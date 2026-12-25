@@ -492,8 +492,9 @@ static void ff_hook_ggp(void) {
 
 static BOOL ff_name_hit(const char *n) {
     if (!n) return NO;
-    static const char *kw[] = {"GGP","GGRE","FFSec","SecurityInfo","FairGuard","FGiOS","FFSecurity","ggp_","GGP_", NULL};
-    for (int i = 0; kw[i]; i++) if (strcasestr(n, kw[i])) return YES;
+    if (strncmp(n, "GGP", 3) == 0) return YES;
+    if (strncmp(n, "GGRE", 4) == 0) return YES;
+    if (strstr(n, "FFSecurity") || strstr(n, "SecurityInfo") || strstr(n, "FairGuard") || strstr(n, "FGiOS")) return YES;
     return NO;
 }
 static void ff_dump_objc_api(void) {
