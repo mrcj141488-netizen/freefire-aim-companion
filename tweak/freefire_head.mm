@@ -13,6 +13,8 @@
 #include <stdint.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <string.h>
 #include <unistd.h>
 #include <pthread.h>
@@ -845,6 +847,19 @@ static BOOL ff_suspicious_path(const char *p) {
     return NO;
 }
 
+static BOOL ff_watch_path(const char *p) {
+    if (!p) return NO;
+    if (strstr(p, "SC_Info") || strstr(p, "CodeSignature") || strstr(p, "CodeResources") || strstr(p, "FairPlay") || strstr(p, "embedded.mobileprovision")) return YES;
+    if (strstr(p, "FreeFire.app") && (strstr(p, "Info.plist") || strstr(p, "provision"))) return YES;
+    return NO;
+}
+
+static BOOL ff_hide_path(const char *p) {
+    if (!p) return NO;
+    if (strstr(p, "embedded.mobileprovision")) return YES;
+    return ff_suspicious_path(p);
+}
+
 static int (*orig_syscall)(int, ...) = NULL;
 static int my_syscall(int number, ...) {
     va_list ap; va_start(ap, number);
@@ -901,7 +916,11 @@ static kern_return_t my_task_info(task_name_t t, task_flavor_t flavor, task_info
 static int (*orig_access)(const char *, int) = NULL;
 static int my_access(const char *path, int mode) {
     void *ra = __builtin_return_address(0); uintptr_t off = 0;
-    if (ff_suspicious_path(path)) ff_probe_log(@"ACCESS", ra, [NSString stringWithFormat:@"%s mode=%d", path, mode]);
+    if (ff_hide_path(path)) {
+        static int c = 0; if (c++ < 20) ff_probe_log(@"HIDE_ACCESS", ra, [NSString stringWithFormat:@"%s", path]);
+        errno = ENOENT; return -1;
+    }
+    if (ff_suspicious_path(path) || ff_watch_path(path)) ff_probe_log(@"ACCESS", ra, [NSString stringWithFormat:@"%s mode=%d", path, mode]);
     if (!orig_access) orig_access = (typeof(orig_access))dlsym(RTLD_DEFAULT, "access");
     return orig_access ? orig_access(path, mode) : -1;
 }
@@ -909,7 +928,11 @@ static int my_access(const char *path, int mode) {
 static int (*orig_stat)(const char *, void *) = NULL;
 static int my_stat(const char *path, void *buf) {
     void *ra = __builtin_return_address(0);
-    if (ff_suspicious_path(path)) ff_probe_log(@"STAT", ra, [NSString stringWithFormat:@"%s", path]);
+    if (ff_hide_path(path)) {
+        static int c = 0; if (c++ < 20) ff_probe_log(@"HIDE_STAT", ra, [NSString stringWithFormat:@"%s", path]);
+        errno = ENOENT; return -1;
+    }
+    if (ff_suspicious_path(path) || ff_watch_path(path)) ff_probe_log(@"STAT", ra, [NSString stringWithFormat:@"%s", path]);
     if (!orig_stat) orig_stat = (typeof(orig_stat))dlsym(RTLD_DEFAULT, "stat");
     return orig_stat ? orig_stat(path, buf) : -1;
 }
@@ -917,7 +940,11 @@ static int my_stat(const char *path, void *buf) {
 static int (*orig_lstat)(const char *, void *) = NULL;
 static int my_lstat(const char *path, void *buf) {
     void *ra = __builtin_return_address(0);
-    if (ff_suspicious_path(path)) ff_probe_log(@"LSTAT", ra, [NSString stringWithFormat:@"%s", path]);
+    if (ff_hide_path(path)) {
+        static int c = 0; if (c++ < 20) ff_probe_log(@"HIDE_LSTAT", ra, [NSString stringWithFormat:@"%s", path]);
+        errno = ENOENT; return -1;
+    }
+    if (ff_suspicious_path(path) || ff_watch_path(path)) ff_probe_log(@"LSTAT", ra, [NSString stringWithFormat:@"%s", path]);
     if (!orig_lstat) orig_lstat = (typeof(orig_lstat))dlsym(RTLD_DEFAULT, "lstat");
     return orig_lstat ? orig_lstat(path, buf) : -1;
 }
@@ -925,9 +952,30 @@ static int my_lstat(const char *path, void *buf) {
 static FILE *(*orig_fopen)(const char *, const char *) = NULL;
 static FILE *my_fopen(const char *path, const char *mode) {
     void *ra = __builtin_return_address(0);
-    if (ff_suspicious_path(path)) ff_probe_log(@"FOPEN", ra, [NSString stringWithFormat:@"%s mode=%s", path, mode ? mode : "?"]);
+    if (ff_hide_path(path)) {
+        static int c = 0; if (c++ < 20) ff_probe_log(@"HIDE_FOPEN", ra, [NSString stringWithFormat:@"%s", path]);
+        errno = ENOENT; return NULL;
+    }
+    if (ff_suspicious_path(path) || ff_watch_path(path)) ff_probe_log(@"FOPEN", ra, [NSString stringWithFormat:@"%s mode=%s", path, mode ? mode : "?"]);
     if (!orig_fopen) orig_fopen = (typeof(orig_fopen))dlsym(RTLD_DEFAULT, "fopen");
     return orig_fopen ? orig_fopen(path, mode) : NULL;
+}
+
+static int (*orig_open)(const char *, int, ...) = NULL;
+static int my_open(const char *path, int flags, ...) {
+    mode_t mode = 0;
+    if (flags & O_CREAT) { va_list ap; va_start(ap, flags); mode = va_arg(ap, mode_t); va_end(ap); }
+    if (ff_hide_path(path)) {
+        static int c = 0; void *ra = __builtin_return_address(0);
+        if (c++ < 20) ff_probe_log(@"HIDE_OPEN", ra, [NSString stringWithFormat:@"%s", path]);
+        errno = ENOENT; return -1;
+    }
+    if (ff_suspicious_path(path) || ff_watch_path(path)) {
+        void *ra = __builtin_return_address(0);
+        ff_probe_log(@"OPEN", ra, [NSString stringWithFormat:@"%s flags=%d", path, flags]);
+    }
+    if (!orig_open) orig_open = (typeof(orig_open))dlsym(RTLD_DEFAULT, "open");
+    return orig_open ? orig_open(path, flags, mode) : -1;
 }
 
 static void ff_swizzle(Class cls, SEL orig, SEL repl, BOOL classMethod) {
@@ -955,8 +1003,9 @@ static void setup_swizzles(void) {
             {"stat", (void *)my_stat, (void **)&orig_stat},
             {"lstat", (void *)my_lstat, (void **)&orig_lstat},
             {"fopen", (void *)my_fopen, (void **)&orig_fopen},
+            {"open", (void *)my_open, (void **)&orig_open},
         };
-        int brc = rebind_symbols(rb, 10);
+        int brc = rebind_symbols(rb, 11);
         fflog([NSString stringWithFormat:@"fishhook rc=%d", brc]);
         Class js = [NSJSONSerialization class];
         ff_swizzle(js, @selector(dataWithJSONObject:options:error:), @selector(ff_dataWithJSONObject:options:error:), YES);
