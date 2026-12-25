@@ -1641,6 +1641,52 @@ static int my_fstatat(int fd, const char *path, void *buf, int flag) {
     return orig_fstatat ? orig_fstatat(fd, path, buf, flag) : -1;
 }
 
+static uint32_t (*g_orig_dyld_count)(void) = NULL;
+static const char *(*g_orig_dyld_name)(uint32_t) = NULL;
+static const struct mach_header *(*g_orig_dyld_header)(uint32_t) = NULL;
+static intptr_t (*g_orig_dyld_slide)(uint32_t) = NULL;
+static int ff_hidden_img_idx(void) {
+    static int idx = -2;
+    if (idx == -2) {
+        idx = -1;
+        if (!g_orig_dyld_count) g_orig_dyld_count = (uint32_t (*)(void))dlsym(RTLD_DEFAULT, "_dyld_image_count");
+        if (!g_orig_dyld_name) g_orig_dyld_name = (const char *(*)(uint32_t))dlsym(RTLD_DEFAULT, "_dyld_get_image_name");
+        if (g_orig_dyld_count && g_orig_dyld_name) {
+            uint32_t n = g_orig_dyld_count();
+            for (uint32_t i = 0; i < n; i++) {
+                const char *nm = g_orig_dyld_name(i);
+                if (nm && (strstr(nm, "freefire_head") || strstr(nm, "freefire_head.dylib"))) { idx = (int)i; break; }
+            }
+            fflog([NSString stringWithFormat:@"DYLDHIDE idx=%d n=%u", idx, n]);
+        }
+    }
+    return idx;
+}
+static uint32_t my_dyld_image_count(void) {
+    if (!g_orig_dyld_count) g_orig_dyld_count = (uint32_t (*)(void))dlsym(RTLD_DEFAULT, "_dyld_image_count");
+    uint32_t n = g_orig_dyld_count ? g_orig_dyld_count() : 0;
+    int h = ff_hidden_img_idx();
+    if (h >= 0 && (uint32_t)h < n) return n - 1;
+    return n;
+}
+static uint32_t ff_dyld_map(uint32_t i) {
+    int h = ff_hidden_img_idx();
+    if (h >= 0 && i >= (uint32_t)h) return i + 1;
+    return i;
+}
+static const char *my_dyld_get_image_name(uint32_t i) {
+    if (!g_orig_dyld_name) g_orig_dyld_name = (const char *(*)(uint32_t))dlsym(RTLD_DEFAULT, "_dyld_get_image_name");
+    return g_orig_dyld_name ? g_orig_dyld_name(ff_dyld_map(i)) : NULL;
+}
+static const struct mach_header *my_dyld_get_image_header(uint32_t i) {
+    if (!g_orig_dyld_header) g_orig_dyld_header = (const struct mach_header *(*)(uint32_t))dlsym(RTLD_DEFAULT, "_dyld_get_image_header");
+    return g_orig_dyld_header ? g_orig_dyld_header(ff_dyld_map(i)) : NULL;
+}
+static intptr_t my_dyld_get_image_vmaddr_slide(uint32_t i) {
+    if (!g_orig_dyld_slide) g_orig_dyld_slide = (intptr_t (*)(uint32_t))dlsym(RTLD_DEFAULT, "_dyld_get_image_vmaddr_slide");
+    return g_orig_dyld_slide ? g_orig_dyld_slide(ff_dyld_map(i)) : 0;
+}
+
 static void *my_dlsym(void *handle, const char *sym) {
     if (g_in_dlsym_hook) return orig_dlsym ? orig_dlsym(handle, sym) : NULL;
     g_in_dlsym_hook = 1;
@@ -1662,6 +1708,10 @@ static void *my_dlsym(void *handle, const char *sym) {
         else if (!strcmp(sym, "CC_MD5")) ovr = (void *)my_CC_MD5;
         else if (!strcmp(sym, "CC_SHA1")) ovr = (void *)my_CC_SHA1;
         else if (!strcmp(sym, "CC_SHA256")) ovr = (void *)my_CC_SHA256;
+        else if (!strcmp(sym, "_dyld_image_count")) ovr = (void *)my_dyld_image_count;
+        else if (!strcmp(sym, "_dyld_get_image_name")) ovr = (void *)my_dyld_get_image_name;
+        else if (!strcmp(sym, "_dyld_get_image_header")) ovr = (void *)my_dyld_get_image_header;
+        else if (!strcmp(sym, "_dyld_get_image_vmaddr_slide")) ovr = (void *)my_dyld_get_image_vmaddr_slide;
         if (ovr) { static int oc = 0; if (oc++ < 60) fflog([NSString stringWithFormat:@"DLSYMOVR %s from UnityFramework+0x%lx -> %p", sym, (unsigned long)off, ovr]); r = ovr; }
     }
     g_in_dlsym_hook = 0;
