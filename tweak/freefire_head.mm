@@ -20,6 +20,7 @@
 
 static const float kHeadRadius = 0.33f;
 static const float kHeadHeight = 0.66f;
+static const int kDiagMode = 0; // 0 = passive AES logging only; 1 = full intercept/block bypass
 static void fflog(NSString *s);
 
 static void *g_unity = nullptr;
@@ -228,6 +229,7 @@ static BOOL ff_probably_proto(const uint8_t *b, int32_t n) {
 }
 
 static void ff_sanitize_plain(uint8_t *p, int32_t n) {
+    if (kDiagMode != 1) return;
     for (int32_t i = 2; i + 6 <= n; i++) {
         if (p[i] == 0xd4 && p[i+1] == 0x03 && p[i+2] == 'G' && p[i+3] == 'G' && p[i+4] == 'R' && p[i+5] == 'E') {
             uint8_t a = p[i-2], b = p[i-1];
@@ -578,6 +580,7 @@ static CCCryptorStatus my_Update(CCCryptorRef ref, const void *dataIn, size_t da
 }
 
 static BOOL ff_should_fake(NSURLRequest *req) {
+    if (kDiagMode != 1) return NO;
     NSURL *u = req.URL;
     NSString *host = u.host.lowercaseString;
     NSString *path = u.path ?: @"";
@@ -823,6 +826,10 @@ static void ff_swizzle(Class cls, SEL orig, SEL repl, BOOL classMethod) {
 
 static void setup_swizzles(void) {
     @try {
+        if (kDiagMode != 1) {
+            fflog(@"passive diag mode: swizzles/fishhook disabled");
+            return;
+        }
         struct rebinding rb[] = {
             {"connect", (void *)my_connect, (void **)&orig_connect},
             {"CCCrypt", (void *)my_CCCrypt, (void **)&orig_CCCrypt},
