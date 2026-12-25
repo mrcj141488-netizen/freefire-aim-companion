@@ -1735,7 +1735,7 @@ static unsigned char *my_CC_MD5(const void *data, CC_LONG len, unsigned char *md
             data = official; len = (CC_LONG)strlen(official); showIn = official;
         }
     }
-    if (data && len > 0 && len <= 512) {
+    if (data && len > 0) {
         uintptr_t o2 = 0;
         if (ff_caller_unity(ra, &o2) && (o2 == 0x8f110f8 || o2 == 0x8f14ea4)) {
             char hx[200] = {0}; size_t nn = len < 64 ? len : 64;
@@ -1883,7 +1883,7 @@ static void ff_mem_probe(const void *src, size_t n, const void *dst, const char 
     if (g_mem_busy || !src) return;
     if (n < 128 || n > 40000) return;
     static int hits = 0;
-    if (hits >= 8) return;
+    if (hits >= 48) return;
     g_mem_busy = 1;
     const uint8_t *s = (const uint8_t *)src;
     if (memmem(s, n, "\"thSigMatch\"", 12) || memmem(s, n, "\"nRoot\"", 7) || memmem(s, n, "hideReport", 10) || memmem(s, n, "\"jb\"", 4) || memmem(s, n, "\"defense\"", 9)) {
@@ -1893,39 +1893,56 @@ static void ff_mem_probe(const void *src, size_t n, const void *dst, const char 
     }
     g_mem_busy = 0;
 }
-static void *my_memcpy(void *dst, const void *src, size_t n) {
-    if (!orig_memcpy) orig_memcpy = (typeof(orig_memcpy))dlsym(RTLD_DEFAULT, "memcpy");
-    void *r = orig_memcpy ? orig_memcpy(dst, src, n) : NULL;
-    if (r && dst && n >= 300 && n <= 400) {
-        static __thread int tb = 0;
-        if (!tb) {
-            tb = 1;
-            char *p = (char *)dst + 16;
-            if (!memcmp(p, "{\"fg_ver\":", 10)) {
-                size_t jsonLen = n - 20;
-                char *bd = strstr(p, "\"bd\":\"");
-                if (bd && (size_t)(bd - p) < jsonLen) {
+static void ff_json_tamper(void *dst, size_t n) {
+    static __thread int tb = 0;
+    if (tb || n < 64 || n > 1024) return;
+    tb = 1;
+    char *d = (char *)dst;
+    char *J = NULL;
+    size_t lim = n - 10; if (lim > 48) lim = 48;
+    for (size_t i = 0; i <= lim; i++) {
+        if (!memcmp(d + i, "{\"fg_ver\":", 10)) { J = d + i; break; }
+    }
+    if (J) {
+        char *endbuf = d + n;
+        char *last = NULL;
+        for (char *q = J; q < endbuf; q++) if (*q == '}') last = q;
+        if (last) {
+            size_t jsonLen = (size_t)(last - J + 1);
+            if ((size_t)(endbuf - (last + 1)) <= 8 && jsonLen <= 512) {
+                char *bd = (char *)memmem(J, jsonLen, "\"bd\":\"", 6);
+                if (bd) {
                     char *vs = bd + 6;
-                    char *ve = (char *)memchr(vs, '"', jsonLen - (size_t)(vs - p));
-                    if (ve && (size_t)(ve - vs) != 17) {
-                        size_t prefixLen = (size_t)(vs - p);
-                        size_t restStart = (size_t)(ve - p) + 1;
-                        size_t rest = jsonLen - restStart;
-                        if (prefixLen + 17 + rest <= jsonLen && jsonLen < 420) {
-                            char tmp[512]; size_t pos = 0;
-                            memcpy(tmp + pos, p, prefixLen); pos += prefixLen;
-                            memcpy(tmp + pos, "com.dts.freefireth", 17); pos += 17;
-                            memcpy(tmp + pos, p + restStart, rest); pos += rest;
-                            while (pos < jsonLen) tmp[pos++] = ' ';
-                            memcpy(p, tmp, jsonLen);
-                            fflog([NSString stringWithFormat:@"MEMTAMPER bd=com.dts.freefireth n=%zu jsonLen=%zu", n, jsonLen]);
+                    char *ve = (char *)memchr(vs, '"', (size_t)(J + jsonLen - vs));
+                    if (ve) {
+                        size_t curLen = (size_t)(ve - vs);
+                        const char *nv = "com.dts.freefireth"; size_t nvl = 17;
+                        if (curLen >= nvl) {
+                            char tmp[600];
+                            size_t prefixLen = (size_t)(vs - J);
+                            size_t restStart = (size_t)(ve - J) + 1;
+                            size_t rest = jsonLen - restStart;
+                            if (prefixLen + nvl + rest <= jsonLen) {
+                                size_t pos = 0;
+                                memcpy(tmp, J, prefixLen); pos += prefixLen;
+                                memcpy(tmp + pos, nv, nvl); pos += nvl;
+                                memcpy(tmp + pos, J + restStart, rest); pos += rest;
+                                while (pos < jsonLen) tmp[pos++] = ' ';
+                                memcpy(J, tmp, jsonLen);
+                                fflog([NSString stringWithFormat:@"MEMTAMPER2 n=%zu joff=%zu jsonLen=%zu bdlen=%zu", n, (size_t)(J - d), jsonLen, curLen]);
+                            }
                         }
                     }
                 }
             }
-            tb = 0;
         }
     }
+    tb = 0;
+}
+static void *my_memcpy(void *dst, const void *src, size_t n) {
+    if (!orig_memcpy) orig_memcpy = (typeof(orig_memcpy))dlsym(RTLD_DEFAULT, "memcpy");
+    void *r = orig_memcpy ? orig_memcpy(dst, src, n) : NULL;
+    if (r && dst && n >= 64 && n <= 1024) ff_json_tamper(dst, n);
     if (src && n >= 128 && n <= 40000) ff_mem_probe(src, n, dst, "memcpy");
     return r;
 }
