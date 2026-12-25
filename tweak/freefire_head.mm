@@ -395,11 +395,11 @@ static void ff_scan_rw_keys(NSString *tag) {
     g_keys_scanned++;
     fflog([NSString stringWithFormat:@"KEYSCAN %@ START (#%d)", tag, g_keys_scanned]);
     @autoreleasepool {
-        static const char *needles[] = {"\"thSigMatch\"", "\"nRepack\"", "thSigMatch", NULL};
+        static const char *needles[] = {"thSigMatch", "verifyUrl", "gameJson", "srvName", "comSigVer", "scrSigVer", NULL};
         vm_address_t addr = 0;
         vm_size_t scanned = 0;
-        int wins = 0, hits = 0;
-        while (scanned < (vm_size_t)1800 * 1024 * 1024) {
+        int wins = 0, hits = 0, statics = 0;
+        while (scanned < (vm_size_t)1600 * 1024 * 1024) {
             vm_size_t size = 0;
             vm_region_basic_info_data_64_t info;
             mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
@@ -409,7 +409,7 @@ static void ff_scan_rw_keys(NSString *tag) {
             if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size > 0x1000 && size <= (vm_size_t)160 * 1024 * 1024) {
                 const uint8_t *p = (const uint8_t *)(uintptr_t)addr;
                 size_t probe = size < 65536 ? (size_t)size : 65536;
-                BOOL skip = memmem(p, probe, "Assembly-CSharp", 15) != NULL || memmem(p, probe, "global-metadata", 15) != NULL || memmem(p, probe, "roleAccount", 11) != NULL || memmem(p, probe, "currentOffset", 13) != NULL;
+                BOOL skip = memmem(p, probe, "Assembly-CSharp", 15) != NULL || memmem(p, probe, "global-metadata", 15) != NULL;
                 if (!skip) {
                     for (int ni = 0; needles[ni]; ni++) {
                         const char *nd = needles[ni];
@@ -420,12 +420,17 @@ static void ff_scan_rw_keys(NSString *tag) {
                             if (!hit) break;
                             vm_size_t off = (vm_size_t)(hit - p);
                             hits++;
-                            if (wins < 12) {
+                            vm_size_t c0 = off > 300 ? off - 300 : 0;
+                            vm_size_t c1 = off + 700 < size ? off + 700 : size;
+                            size_t cl = (size_t)(c1 - c0);
+                            BOOL isStatic = memmem(p + c0, cl, "currentOffset", 13) != NULL || memmem(p + c0, cl, "nRoot.nSimu", 11) != NULL;
+                            if (isStatic) statics++;
+                            else if (wins < 30) {
                                 vm_size_t lo = off > 300 ? off - 300 : 0;
                                 vm_size_t hi = off + 900 < size ? off + 900 : size;
                                 size_t wlen = (size_t)(hi - lo);
                                 if (wlen > 1200) wlen = 1200;
-                                fflog([NSString stringWithFormat:@"KEYSCAN %@ needle=%s at=0x%llx reg=0x%llx/0x%llx", tag, nd, (unsigned long long)(addr + off), (unsigned long long)addr, (unsigned long long)size]);
+                                fflog([NSString stringWithFormat:@"KEYSCAN %@ LIVE needle=%s at=0x%llx reg=0x%llx/0x%llx", tag, nd, (unsigned long long)(addr + off), (unsigned long long)addr, (unsigned long long)size]);
                                 ff_scan_log_window(nd, p + lo, wlen);
                                 wins++;
                             }
@@ -439,7 +444,7 @@ static void ff_scan_rw_keys(NSString *tag) {
             }
             addr += size;
         }
-        fflog([NSString stringWithFormat:@"KEYSCAN %@ done hits=%d logged=%d scanned=%luMB", tag, hits, wins, (unsigned long)(scanned >> 20)]);
+        fflog([NSString stringWithFormat:@"KEYSCAN %@ done hits=%d static=%d logged=%d scanned=%luMB", tag, hits, statics, wins, (unsigned long)(scanned >> 20)]);
     }
     __sync_lock_release(&g_scan_busy);
 }
@@ -1517,18 +1522,6 @@ static void setup_swizzles(void) {
         Class js = [NSJSONSerialization class];
         ff_swizzle(js, @selector(dataWithJSONObject:options:error:), @selector(ff_dataWithJSONObject:options:error:), YES);
         ff_swizzle(js, @selector(writeJSONObject:toStream:options:error:), @selector(ff_writeJSONObject:toStream:options:error:), YES);
-        {
-            Class ms1 = [NSMutableString class];
-            ff_swizzle(ms1, @selector(appendString:), @selector(ff_ms_appendString:), NO);
-            ff_swizzle(ms1, @selector(appendFormat:), @selector(ff_ms_appendFormat:), NO);
-            ff_swizzle(ms1, @selector(setString:), @selector(ff_ms_setString:), NO);
-            NSMutableString *t = [NSMutableString string];
-            Class ms2 = object_getClass(t);
-            if (ms2 && ms2 != ms1) {
-                ff_swizzle(ms2, @selector(appendString:), @selector(ff_ms_appendString:), NO);
-                ff_swizzle(ms2, @selector(appendFormat:), @selector(ff_ms_appendFormat:), NO);
-                ff_swizzle(ms2, @selector(setString:), @selector(ff_ms_setString:), NO);
-            }
             fflog([NSString stringWithFormat:@"MSHOOK ms1=%@ ms2=%@", NSStringFromClass(ms1), NSStringFromClass(ms2)]);
         }
         ff_swizzle([NSMutableURLRequest class], @selector(setHTTPBody:), @selector(ff_setHTTPBody:), NO);
