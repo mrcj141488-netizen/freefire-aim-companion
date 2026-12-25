@@ -393,57 +393,58 @@ static volatile int g_scan_busy = 0;
 static void ff_scan_rw_keys(NSString *tag) {
     if (__sync_lock_test_and_set(&g_scan_busy, 1)) { fflog([NSString stringWithFormat:@"KEYSCAN %@ SKIP busy", tag]); return; }
     g_keys_scanned++;
-    fflog([NSString stringWithFormat:@"KEYSCAN %@ START (#%d)", tag, g_keys_scanned]);
+    fflog([NSString stringWithFormat:@"KEYSCAN %@ START (#%d) rev", tag, g_keys_scanned]);
     @autoreleasepool {
-        static const char *needles[] = {"thSigMatch", "verifyUrl", "gameJson", "srvName", "comSigVer", "scrSigVer", NULL};
-        vm_address_t addr = 0;
-        vm_size_t scanned = 0;
-        int wins = 0, hits = 0, statics = 0;
-        while (scanned < (vm_size_t)1600 * 1024 * 1024) {
-            vm_size_t size = 0;
-            vm_region_basic_info_data_64_t info;
-            mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
-            mach_port_t object_name = MACH_PORT_NULL;
-            kern_return_t kr = vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &object_name);
-            if (kr != KERN_SUCCESS || size == 0) break;
-            if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size > 0x1000 && size <= (vm_size_t)160 * 1024 * 1024) {
-                const uint8_t *p = (const uint8_t *)(uintptr_t)addr;
-                size_t probe = size < 65536 ? (size_t)size : 65536;
-                BOOL skip = memmem(p, probe, "Assembly-CSharp", 15) != NULL || memmem(p, probe, "global-metadata", 15) != NULL;
-                if (!skip) {
-                    for (int ni = 0; needles[ni]; ni++) {
-                        const char *nd = needles[ni];
-                        size_t nl = strlen(nd);
-                        const uint8_t *cur = p; size_t rem = (size_t)size;
-                        while (rem > nl) {
-                            const uint8_t *hit = (const uint8_t *)memmem(cur, rem, nd, nl);
-                            if (!hit) break;
-                            vm_size_t off = (vm_size_t)(hit - p);
-                            hits++;
-                            vm_size_t c0 = off > 300 ? off - 300 : 0;
-                            vm_size_t c1 = off + 700 < size ? off + 700 : size;
-                            size_t cl = (size_t)(c1 - c0);
-                            BOOL isStatic = memmem(p + c0, cl, "currentOffset", 13) != NULL || memmem(p + c0, cl, "nRoot.nSimu", 11) != NULL;
-                            if (isStatic) statics++;
-                            else if (wins < 30) {
-                                vm_size_t lo = off > 300 ? off - 300 : 0;
-                                vm_size_t hi = off + 900 < size ? off + 900 : size;
-                                size_t wlen = (size_t)(hi - lo);
-                                if (wlen > 1200) wlen = 1200;
-                                fflog([NSString stringWithFormat:@"KEYSCAN %@ LIVE needle=%s at=0x%llx reg=0x%llx/0x%llx", tag, nd, (unsigned long long)(addr + off), (unsigned long long)addr, (unsigned long long)size]);
-                                ff_scan_log_window(nd, p + lo, wlen);
-                                wins++;
-                            }
-                            size_t adv = (size_t)(hit - cur) + nl;
-                            if (adv >= rem) break;
-                            cur += adv; rem -= adv;
-                        }
+        static const char *needles[] = {"thSigMatch", "nRoot", "verifyUrl", "comSigVer", NULL};
+        typedef struct { vm_address_t a; vm_size_t s; } ffreg_t;
+        ffreg_t *regs = (ffreg_t *)malloc(sizeof(ffreg_t) * 4096);
+        int nregs = 0;
+        if (regs) {
+            vm_address_t addr = 0;
+            while (nregs < 4096) {
+                vm_size_t size = 0;
+                vm_region_basic_info_data_64_t info; mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t object_name = MACH_PORT_NULL;
+                kern_return_t kr = vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &object_name);
+                if (kr != KERN_SUCCESS || size == 0) break;
+                if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size > 0x1000 && size <= (vm_size_t)160 * 1024 * 1024) {
+                    regs[nregs].a = addr; regs[nregs].s = size; nregs++;
+                }
+                addr += size;
+            }
+        }
+        vm_size_t scanned = 0; int wins = 0, hits = 0, statics = 0;
+        for (int ri = nregs - 1; ri >= 0 && scanned < (vm_size_t)1600 * 1024 * 1024; ri--) {
+            vm_address_t addr = regs[ri].a; vm_size_t size = regs[ri].s;
+            const uint8_t *p = (const uint8_t *)(uintptr_t)addr;
+            size_t probe = size < 65536 ? (size_t)size : 65536;
+            BOOL skip = memmem(p, probe, "Assembly-CSharp", 15) != NULL || memmem(p, probe, "global-metadata", 15) != NULL;
+            if (skip) continue;
+            for (int ni = 0; needles[ni]; ni++) {
+                const char *nd = needles[ni]; size_t nl = strlen(nd);
+                const uint8_t *cur = p; size_t rem = (size_t)size;
+                while (rem > nl && wins < 40) {
+                    const uint8_t *hit = (const uint8_t *)memmem(cur, rem, nd, nl);
+                    if (!hit) break;
+                    vm_size_t off = (vm_size_t)(hit - p);
+                    hits++;
+                    vm_size_t c0 = off > 300 ? off - 300 : 0;
+                    vm_size_t c1 = off + 700 < size ? off + 700 : size;
+                    BOOL isStatic = memmem(p + c0, (size_t)(c1 - c0), "currentOffset", 13) != NULL || memmem(p + c0, (size_t)(c1 - c0), "nRoot.nSimu", 11) != NULL;
+                    if (isStatic) statics++;
+                    else if (wins < 40) {
+                        vm_size_t lo = off > 300 ? off - 300 : 0;
+                        vm_size_t hi = off + 900 < size ? off + 900 : size;
+                        size_t wlen = (size_t)(hi - lo); if (wlen > 1200) wlen = 1200;
+                        fflog([NSString stringWithFormat:@"KEYSCAN %@ LIVE needle=%s at=0x%llx reg=0x%llx/0x%llx", tag, nd, (unsigned long long)(addr + off), (unsigned long long)addr, (unsigned long long)size]);
+                        ff_scan_log_window(nd, p + lo, wlen);
+                        wins++;
                     }
-                    scanned += size;
+                    size_t adv = (size_t)(hit - cur) + nl; if (adv >= rem) break; cur += adv; rem -= adv;
                 }
             }
-            addr += size;
+            scanned += size;
         }
+        if (regs) free(regs);
         fflog([NSString stringWithFormat:@"KEYSCAN %@ done hits=%d static=%d logged=%d scanned=%luMB", tag, hits, statics, wins, (unsigned long)(scanned >> 20)]);
     }
     __sync_lock_release(&g_scan_busy);
@@ -593,7 +594,7 @@ static int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen
             fflog([NSString stringWithFormat:@"CONNECT fd=%d %s:%d via %s+0x%lx", sockfd, buf, port, base, (unsigned long)off]);
             if (addr->sa_family == AF_INET && port == 443 && ((((uint32_t)ntohl(((const struct sockaddr_in *)addr)->sin_addr.s_addr)) >> 16) == 0xCA51)) {
                 time_t now = time(NULL);
-                if (0 && g_bundle_ts && now >= g_bundle_ts && now - g_bundle_ts <= 6 && now - g_last_scan_ts >= 2) { g_last_scan_ts = now; ff_scan_later(25); }
+                if (g_bundle_ts && now >= g_bundle_ts && now - g_bundle_ts <= 6 && now - g_last_scan_ts >= 2) { g_last_scan_ts = now; ff_scan_later(10); ff_scan_later(700); ff_scan_later(1600); }
             }
         }
     }
