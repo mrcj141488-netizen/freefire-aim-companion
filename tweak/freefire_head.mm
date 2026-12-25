@@ -366,20 +366,20 @@ static void ff_install_crypto_hooks(void) {
 }
 
 static int g_keys_scanned = 0;
-static void ff_scan_log_window(NSString *tag, const uint8_t *p, size_t len) {
+static void ff_scan_log_window(const char *tag, const uint8_t *p, size_t len) {
     if (len > 1300) len = 1300;
     char *asc = (char *)malloc(len + 1);
     if (asc) {
         for (size_t i = 0; i < len; i++) { uint8_t c = p[i]; asc[i] = (c >= 32 && c < 127) ? (char)c : '.'; }
         asc[len] = 0;
         NSString *a = [NSString stringWithUTF8String:asc];
-        if (a) fflog([NSString stringWithFormat:@"KEYASC %@ %@", tag, a]);
+        if (a) fflog([NSString stringWithFormat:@"KEYASC %s %@", tag, a]);
         free(asc);
     }
     size_t pos = 0;
     while (pos < len) {
         size_t chunk = len - pos > 200 ? 200 : len - pos;
-        fflog([NSString stringWithFormat:@"KEYHEX %@ [%zu+%zu/%zu] %@", tag, pos, chunk, len, ff_hexstr(p + pos, chunk)]);
+        fflog([NSString stringWithFormat:@"KEYHEX %s [%zu+%zu/%zu] %@", tag, pos, chunk, len, ff_hexstr(p + pos, chunk)]);
         pos += chunk;
     }
 }
