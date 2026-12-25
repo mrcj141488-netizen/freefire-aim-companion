@@ -594,7 +594,7 @@ static int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen
             fflog([NSString stringWithFormat:@"CONNECT fd=%d %s:%d via %s+0x%lx", sockfd, buf, port, base, (unsigned long)off]);
             if (addr->sa_family == AF_INET && port == 443 && ((((uint32_t)ntohl(((const struct sockaddr_in *)addr)->sin_addr.s_addr)) >> 16) == 0xCA51)) {
                 time_t now = time(NULL);
-                if (g_bundle_ts && now >= g_bundle_ts && now - g_bundle_ts <= 6 && now - g_last_scan_ts >= 2) { g_last_scan_ts = now; ff_scan_later(10); ff_scan_later(700); ff_scan_later(1600); }
+                if (0 && g_bundle_ts && now >= g_bundle_ts && now - g_bundle_ts <= 6 && now - g_last_scan_ts >= 2) { g_last_scan_ts = now; ff_scan_later(10); }
             }
         }
     }
@@ -712,13 +712,11 @@ static CCCryptorStatus my_Update(CCCryptorRef ref, const void *dataIn, size_t da
 }
 
 static BOOL ff_should_fake(NSURLRequest *req) {
-    if (1) return NO;
     if (kDiagMode != 1) return NO;
     NSURL *u = req.URL;
     NSString *host = u.host.lowercaseString;
     NSString *path = u.path ?: @"";
     if ([host isEqualToString:@"clientbp.ppmainecoonghj.com"] && [path containsString:@"CheckHackBehavior"]) return YES;
-    if ([host isEqualToString:@"gin.freefiremobile.com"]) return YES;
     return NO;
 }
 
@@ -879,21 +877,7 @@ static void ff_ms_check(NSString *s) {
             fflog([NSString stringWithFormat:@"JSONOUT %@", desc.length > 1800 ? [desc substringToIndex:1800] : desc]);
         }
     } @catch (NSException *e) {}
-    id outObj = obj;
-    @try {
-        if ([obj isKindOfClass:[NSDictionary class]]) {
-            NSDictionary *d = (NSDictionary *)obj;
-            if (d[@"fgV"] && d[@"isRo"] && d[@"devID"]) {
-                NSMutableDictionary *m = [d mutableCopy];
-                id oldRo = d[@"isRo"]; id oldPack = d[@"packName"];
-                m[@"isRo"] = @0;
-                m[@"packName"] = @"com.dts.freefireth";
-                outObj = m;
-                fflog([NSString stringWithFormat:@"SANITIZE FG-JSON isRo %@->0 packName %@->com.dts.freefireth", oldRo, oldPack]);
-            }
-        }
-    } @catch (NSException *e) {}
-    return [self ff_dataWithJSONObject:outObj options:opt error:err];
+    return [self ff_dataWithJSONObject:obj options:opt error:err];
 }
 + (BOOL)ff_writeJSONObject:(id)obj toStream:(NSOutputStream *)stream options:(NSJSONWritingOptions)opt error:(NSError **)err {
     @try {
