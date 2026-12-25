@@ -389,50 +389,51 @@ static void ff_scan_rw_keys(NSString *tag) {
     g_keys_scanned++;
     fflog([NSString stringWithFormat:@"KEYSCAN %@ START (#%d)", tag, g_keys_scanned]);
     @autoreleasepool {
-        static const char *needles[] = {"\"thSigMatch\"", "thSigMatch", "\"nRepack\"", "nRepack", "\"nModify\"", "nModify", "\"nResign\"", "nRoot", "\"defense\"", "\"score\"", "reportIos", "\"flags\"", NULL};
+        static const char *needles[] = {"\"nRoot\"", "\"nSimu\"", "\"nModify\"", "\"nAccel\"", "\"nRepack\"", "\"nResign\"", "\"nDebug\"", "\"thSigMatch\"", "\"defense\"", "\"score\"", "\"h\":\"", "\"cd\":\"", "reportIosPv", "\"roleId\"", "\"gameJson\"", "\"verifyUrl\"", "\"flags\"", "\"heartIndex\"", NULL};
         vm_address_t addr = 0;
         vm_size_t scanned = 0;
         int wins = 0, hits = 0;
-        while (wins < 14 && scanned < (vm_size_t)1500 * 1024 * 1024) {
+        while (scanned < (vm_size_t)2600 * 1024 * 1024) {
             vm_size_t size = 0;
             vm_region_basic_info_data_64_t info;
             mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
             mach_port_t object_name = MACH_PORT_NULL;
             kern_return_t kr = vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &object_name);
             if (kr != KERN_SUCCESS || size == 0) break;
-            if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size > 0x1000 && size <= (vm_size_t)256 * 1024 * 1024) {
+            if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size > 0x1000 && size <= (vm_size_t)512 * 1024 * 1024) {
                 const uint8_t *p = (const uint8_t *)(uintptr_t)addr;
-                BOOL isMeta = NO;
-                {
-                    size_t probe = size < 65536 ? (size_t)size : 65536;
-                    isMeta = memmem(p, probe, "Assembly-CSharp", 15) != NULL || memmem(p, probe, "global-metadata", 15) != NULL;
-                }
-                for (int ni = 0; needles[ni] && wins < 14; ni++) {
-                    const char *nd = needles[ni];
-                    if (isMeta && strchr(nd, '\"') == NULL) continue;
-                    size_t nl = strlen(nd);
-                    const uint8_t *cur = p; size_t rem = (size_t)size;
-                    while (wins < 14) {
-                        const uint8_t *hit = (const uint8_t *)memmem(cur, rem, nd, nl);
-                        if (!hit) break;
-                        vm_size_t off = (vm_size_t)(hit - p);
-                        vm_size_t lo = off > 400 ? off - 400 : 0;
-                        vm_size_t hi = off + 900 < size ? off + 900 : size;
-                        size_t wlen = (size_t)(hi - lo);
-                        if (wlen > 1250) wlen = 1250;
-                        fflog([NSString stringWithFormat:@"KEYSCAN %@ needle=%s at=0x%llx region=0x%llx size=0x%llx", tag, nd, (unsigned long long)(addr + off), (unsigned long long)addr, (unsigned long long)size]);
-                        ff_scan_log_window(nd, p + lo, wlen);
-                        wins++; hits++;
-                        size_t adv = (size_t)(hit - cur) + nl;
-                        if (adv >= rem) break;
-                        cur += adv; rem -= adv;
+                size_t probe = size < 65536 ? (size_t)size : 65536;
+                BOOL isMeta = memmem(p, probe, "Assembly-CSharp", 15) != NULL || memmem(p, probe, "global-metadata", 15) != NULL;
+                if (!isMeta || strstr(tag, "ALL")) {
+                    for (int ni = 0; needles[ni]; ni++) {
+                        const char *nd = needles[ni];
+                        size_t nl = strlen(nd);
+                        const uint8_t *cur = p; size_t rem = (size_t)size;
+                        while (rem > nl) {
+                            const uint8_t *hit = (const uint8_t *)memmem(cur, rem, nd, nl);
+                            if (!hit) break;
+                            vm_size_t off = (vm_size_t)(hit - p);
+                            hits++;
+                            if (wins < 16) {
+                                vm_size_t lo = off > 420 ? off - 420 : 0;
+                                vm_size_t hi = off + 960 < size ? off + 960 : size;
+                                size_t wlen = (size_t)(hi - lo);
+                                if (wlen > 1300) wlen = 1300;
+                                fflog([NSString stringWithFormat:@"KEYSCAN %@ needle=%s at=0x%llx reg=0x%llx/0x%llx", tag, nd, (unsigned long long)(addr + off), (unsigned long long)addr, (unsigned long long)size]);
+                                ff_scan_log_window(nd, p + lo, wlen);
+                                wins++;
+                            }
+                            size_t adv = (size_t)(hit - cur) + nl;
+                            if (adv >= rem) break;
+                            cur += adv; rem -= adv;
+                        }
                     }
                 }
                 scanned += size;
             }
             addr += size;
         }
-        fflog([NSString stringWithFormat:@"KEYSCAN %@ done hits=%d scanned=%luMB", tag, hits, (unsigned long)(scanned >> 20)]);
+        fflog([NSString stringWithFormat:@"KEYSCAN %@ done hits=%d logged=%d scanned=%luMB", tag, hits, wins, (unsigned long)(scanned >> 20)]);
     }
 }
 
@@ -579,7 +580,8 @@ static int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen
             }
             fflog([NSString stringWithFormat:@"CONNECT fd=%d %s:%d via %s+0x%lx", sockfd, buf, port, base, (unsigned long)off]);
             if (addr->sa_family == AF_INET && port == 443 && ((((uint32_t)ntohl(((const struct sockaddr_in *)addr)->sin_addr.s_addr)) >> 16) == 0xCA51)) {
-                ff_scan_later(80);
+                ff_scan_later(60);
+                ff_scan_later(1500);
             }
         }
     }
@@ -851,6 +853,7 @@ static void ff_log_request(NSURLRequest *req, NSString *where) {
             ff_log_stack([NSString stringWithFormat:@"GINBODY %@", self.URL.path ?: @"?"]);
         } else if ([u containsString:@"CheckHackBehavior"]) {
             ff_dump_nsdata(@"CheckHackBehavior", body);
+            ff_scan_later(30);
         }
     } @catch (NSException *e) {}
     [self ff_setHTTPBody:body];
