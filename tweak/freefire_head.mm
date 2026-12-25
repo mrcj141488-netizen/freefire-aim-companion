@@ -377,8 +377,9 @@ static id ff_GGP_getFFSecurityInfo(id self, SEL _cmd) {
 }
 
 static void ff_hook_ggp(void) {
+    if (g_orig_GGP) return;
     Class cls = objc_getClass("GGP_Info");
-    if (!cls) { fflog(@"GGSEC class GGP_Info not found"); return; }
+    if (!cls) return;
     SEL sel = sel_registerName("GGP_getFFSecurityInfo");
     Method m = class_getInstanceMethod(cls, sel);
     if (!m) m = class_getClassMethod(cls, sel);
@@ -389,9 +390,30 @@ static void ff_hook_ggp(void) {
     if (dladdr((void *)imp, &di) && di.dli_fbase) { base = di.dli_fname ? strrchr(di.dli_fname, '/') + 1 : "?"; off = (uintptr_t)imp - (uintptr_t)di.dli_fbase; }
     fflog([NSString stringWithFormat:@"GGSEC hooking %s types=%s imp=%s+0x%lx", class_getName(cls), types ? types : "?", base, (unsigned long)off]);
     g_orig_GGP = method_setImplementation(m, (IMP)ff_GGP_getFFSecurityInfo);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            Class c = objc_getClass("GGP_Info");
+            if (!c) return;
+            id inst = ((id (*)(id, SEL))objc_msgSend)((id)c, sel_registerName("alloc"));
+            inst = ((id (*)(id, SEL))objc_msgSend)(inst, sel_registerName("init"));
+            if (inst) {
+                fflog(@"GGSEC self-invoking getFFSecurityInfo");
+                ((id (*)(id, SEL))objc_msgSend)(inst, sel_registerName("GGP_getFFSecurityInfo"));
+            }
+        }
+    });
 }
 
-static void *init_thread(void *) {
+static void *ggp_watch_thread(void *) {
+    for (int i = 0; i < 600 && !g_orig_GGP; i++) {
+        @autoreleasepool { ff_hook_ggp(); }
+        if (g_orig_GGP) break;
+        usleep(10000);
+    }
+    return nullptr;
+}
+
+static void *init_thread(void *) {static void *init_thread(void *) {
     sleep(6);
     while (!resolve_api()) usleep(200000);
     void *domain = p_domain_get();
@@ -1129,4 +1151,7 @@ __attribute__((constructor)) static void setup(void) {
     pthread_t th;
     pthread_create(&th, nullptr, init_thread, nullptr);
     pthread_detach(th);
+    pthread_t gt;
+    pthread_create(&gt, nullptr, ggp_watch_thread, nullptr);
+    pthread_detach(gt);
 }
