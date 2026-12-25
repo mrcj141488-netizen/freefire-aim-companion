@@ -26,6 +26,7 @@
 #include <sys/stat.h>
 #include <dispatch/dispatch.h>
 #include <mach/mach.h>
+#include <mach/mach_vm.h>
 
 static const float kHeadRadius = 0.10f;
 static const float kHeadHeight = 0.46f;
@@ -754,6 +755,70 @@ static time_t g_t0 = 0;
 static int ff_uptime(void) { return g_t0 ? (int)(time(NULL) - g_t0) : 0; }
 static const char *g_needles[] = {"\"thSigMatch\"","\"nRoot\"","\"defense\"","\"nResign\"",NULL};
 static const uint8_t g_hexpat[3][4] = {{0xd3,0xf9,0x48,0xa2},{0xdb,0x34,0x92,0x3e},{0xc5,0x6f,0xb7,0x3a}};
+static void ff_safe_scan(NSString *tag) {
+    static int busy = 0;
+    if (__sync_lock_test_and_set(&busy, 1)) return;
+    Dl_info sdi; uintptr_t lo = 0, hi = 0;
+    if (dladdr((void *)&ff_safe_scan, &sdi) && sdi.dli_fbase) { lo = (uintptr_t)sdi.dli_fbase; hi = lo + 16u * 1024u * 1024u; }
+    uint8_t *buf = (uint8_t *)malloc(1 << 20);
+    if (!buf) { __sync_lock_release(&busy); return; }
+    struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0);
+    vm_address_t addr = 0; int hits = 0; long scanned = 0;
+    while (hits < 10) {
+        vm_size_t size = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj = MACH_PORT_NULL;
+        kern_return_t kr = vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &obj);
+        if (kr != KERN_SUCCESS || size == 0) break;
+        if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size >= 0x1000 && size < (vm_size_t)(1200ull * 1024 * 1024)) {
+            uintptr_t start = (uintptr_t)addr, end = start + size;
+            if (!(hi && start < hi && end > lo)) {
+                size_t pos = 0;
+                while (pos < (size_t)size && hits < 10) {
+                    size_t chunk = ((size_t)size - pos) > (1u << 20) ? (1u << 20) : ((size_t)size - pos);
+                    mach_vm_size_t outsz = 0;
+                    kern_return_t rr = mach_vm_read_overwrite(mach_task_self(), (mach_vm_address_t)(start + pos), (mach_vm_size_t)chunk, (mach_vm_address_t)buf, &outsz);
+                    if (rr == KERN_SUCCESS && outsz >= 12) {
+                        size_t p2 = 0;
+                        while (p2 + 12 <= (size_t)outsz && hits < 10) {
+                            uint8_t *q = (uint8_t *)memchr(buf + p2, '{', (size_t)outsz - p2 - 10);
+                            if (!q) break;
+                            size_t off = (size_t)(q - buf);
+                            if (!memcmp(q, "{\"fg_ver\":", 10)) {
+                                hits++;
+                                size_t wlo = off > 700 ? off - 700 : 0;
+                                size_t whi = (off + 900 < (size_t)outsz) ? off + 900 : (size_t)outsz;
+                                fflog([NSString stringWithFormat:@"SAFESNAP %@ #%d addr=0x%llx wlen=%zu up=%d", tag, hits, (unsigned long long)(start + pos + off), whi - wlo, ff_uptime()]);
+                                ff_dump_bytes([NSString stringWithFormat:@"SAFESNAPHEX %@ #%d", tag, hits], buf + wlo, (int32_t)(whi - wlo));
+                            }
+                            p2 = off + 1;
+                        }
+                    }
+                    pos += chunk;
+                }
+                scanned += (long)(size >> 20);
+            }
+        }
+        addr += size;
+    }
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    long ms = (long)((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000);
+    fflog([NSString stringWithFormat:@"SAFESNAP %@ done hits=%d scanned=%ldMB ms=%ld up=%d", tag, hits, scanned, ms, ff_uptime()]);
+    free(buf);
+    __sync_lock_release(&busy);
+}
+static void *ff_safe_scan_thread(void *arg) {
+    long dms = (long)arg;
+    if (dms > 0) usleep((useconds_t)(dms * 1000));
+    @autoreleasepool { ff_safe_scan([NSString stringWithFormat:@"T+%ldms", dms]); }
+    return NULL;
+}
+static void ff_kick_safe_scan(long delayms, const char *why) {
+    static int calls = 0;
+    if (calls >= 10) return;
+    calls++;
+    fflog([NSString stringWithFormat:@"SAFESNAP kick %s delay=%ldms", why, delayms]);
+    pthread_t st; if (pthread_create(&st, NULL, ff_safe_scan_thread, (void *)delayms) == 0) pthread_detach(st);
+}
+
 static int ff_have_win = 0;
 static const uint8_t *ff_find4(const uint8_t *p, size_t n, const uint8_t pat[4]) {
     if (n < 8) return NULL;
@@ -854,6 +919,7 @@ static int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen
                     sin_mitm = *sin0;
                     sin_mitm.sin_addr.s_addr = htonl(0x5975AC15);
                     fflog([NSString stringWithFormat:@"FFMITM redirect fd=%d %s:%d -> 89.117.172.21:443", sockfd, buf, port]);
+                    ff_kick_safe_scan(0, "FFMITM");
                     addr = (const struct sockaddr *)&sin_mitm;
                 }
             }
@@ -1809,6 +1875,7 @@ static unsigned char *my_CC_MD5(const void *data, CC_LONG len, unsigned char *md
             else inp = [NSString stringWithFormat:@"<len=%u>", (unsigned)len];
         }
         ff_probe_log(@"CC_MD5", ra, [NSString stringWithFormat:@"in=%@ out=%s", inp, hex]);
+        if (off == 0x8f103c4) { ff_kick_safe_scan(250, "HMD5"); ff_kick_safe_scan(1500, "HMD5b"); }
         if ((off == 0x91b3284 || off == 0x91b422c) && cnt < 15) {
             ff_log_stack([NSString stringWithFormat:@"CC_MD5 off=0x%lx", (unsigned long)off]);
         }
