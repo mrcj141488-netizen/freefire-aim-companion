@@ -493,6 +493,7 @@ static void *ggp_watch_thread(void *) {
 static void *init_thread(void *) {
     sleep(6);
     while (!resolve_api()) usleep(200000);
+    my_NSLog(@"SELFTEST %d %@", 42, @"abc");
     void *domain = p_domain_get();
     if (domain && p_thread_attach) p_thread_attach(domain);
     ff_hook_ggp();
@@ -1197,6 +1198,7 @@ static int my_open(const char *path, int flags, ...) {
 }
 
 static void my_NSLog(NSString *fmt, ...) {
+    { static int ec = 0; if (ec < 40) { ec++; fflog([NSString stringWithFormat:@"NSLOGCALL #%d fmt=%p", ec, fmt]); } }
     if (!fmt) return;
     @autoreleasepool {
         va_list ap; va_start(ap, fmt);
