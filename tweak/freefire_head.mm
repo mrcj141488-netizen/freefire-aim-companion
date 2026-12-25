@@ -538,34 +538,26 @@ static void ff_log_stack(NSString *tag) {
 
 static int (*orig_connect)(int, const struct sockaddr *, socklen_t) = NULL;
 static int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
-    if (addr && addr->sa_family == AF_INET) {
-        const struct sockaddr_in *sin = (const struct sockaddr_in *)addr;
-        uint32_t iph = ntohl(sin->sin_addr.s_addr);
-        uint16_t port = ntohs(sin->sin_port);
-        void *ra = __builtin_return_address(0);
-        Dl_info di;
-        const char *img = "?";
-        const char *base = "?";
-        uintptr_t off = 0;
-        if (ra && dladdr(ra, &di) && di.dli_fbase) {
-            img = di.dli_fname ? di.dli_fname : "?";
-            const char *sl = strrchr(img, '/');
-            base = sl ? sl + 1 : img;
-            off = (uintptr_t)ra - (uintptr_t)di.dli_fbase;
-        }
-        BOOL fromFG = (strstr(img, "UnityFramework") != NULL) && (off >= 0x923c07c && off <= 0x923c200);
-        char buf[64];
-        inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf));
-        if (fromFG) {
-            fflog([NSString stringWithFormat:@"BLOCKED FGconnect %s:%d via %@+0x%lx", buf, port, [NSString stringWithUTF8String:base], (unsigned long)off]);
-            return -1;
-        }
-        if ((iph >> 16) == 0xCA51 && port == 443) {
-            static uint32_t seen[32];
-            static int nseen = 0;
-            BOOL dup = NO;
-            for (int i = 0; i < nseen; i++) if (seen[i] == iph) dup = YES;
-            if (!dup && nseen < 32) { seen[nseen++] = iph; fflog([NSString stringWithFormat:@"CONN allow %s:%d via %@+0x%lx", buf, port, [NSString stringWithUTF8String:base], (unsigned long)off]); }
+    if (addr && (addr->sa_family == AF_INET || addr->sa_family == AF_INET6)) {
+        static int c = 0;
+        if (c < 200) {
+            c++;
+            char buf[80] = {0}; int port = 0;
+            if (addr->sa_family == AF_INET) {
+                const struct sockaddr_in *sin = (const struct sockaddr_in *)addr;
+                inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf)); port = ntohs(sin->sin_port);
+            } else {
+                const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)addr;
+                inet_ntop(AF_INET6, &s6->sin6_addr, buf, sizeof(buf)); port = ntohs(s6->sin6_port);
+            }
+            void *ra = __builtin_return_address(0);
+            Dl_info di; const char *base = "?"; uintptr_t off = 0;
+            if (ra && dladdr(ra, &di) && di.dli_fbase) {
+                const char *fn = di.dli_fname ? di.dli_fname : "?";
+                const char *sl = strrchr(fn, '/'); base = sl ? sl + 1 : fn;
+                off = (uintptr_t)ra - (uintptr_t)di.dli_fbase;
+            }
+            fflog([NSString stringWithFormat:@"CONNECT fd=%d %s:%d via %s+0x%lx", sockfd, buf, port, base, (unsigned long)off]);
         }
     }
     if (!orig_connect) orig_connect = (typeof(orig_connect))dlsym(RTLD_DEFAULT, "connect");
@@ -1120,7 +1112,7 @@ static void *my_dlsym(void *handle, const char *sym) {
     BOOL fromUnity = ff_caller_unity(ra, &off);
     if (fromUnity && sym) {
         static int cnt = 0;
-        if (cnt < 400) { cnt++; fflog([NSString stringWithFormat:@"DLSYM %s from UnityFramework+0x%lx", sym, (unsigned long)off]); }
+        if (cnt < 3000) { cnt++; fflog([NSString stringWithFormat:@"DLSYM %s from UnityFramework+0x%lx", sym, (unsigned long)off]); }
     }
     void *r = orig_dlsym ? orig_dlsym(handle, sym) : NULL;
     if (fromUnity && r && sym) {
@@ -1154,7 +1146,7 @@ static unsigned char *my_CC_MD5(const void *data, CC_LONG len, unsigned char *md
     }
     unsigned char *r = orig_CC_MD5 ? orig_CC_MD5(data, len, md) : NULL;
     static int cnt = 0;
-    if (cnt < 200 && ff_caller_unity(ra, &off)) {
+    if (cnt < 1000 && ff_caller_unity(ra, &off)) {
         cnt++;
         char hex[65] = {0};
         if (md) for (int i = 0; i < 16; i++) snprintf(hex + i*2, 3, "%02x", md[i]);
@@ -1166,8 +1158,32 @@ static unsigned char *my_CC_MD5(const void *data, CC_LONG len, unsigned char *md
             else inp = [NSString stringWithFormat:@"<len=%u>", (unsigned)len];
         }
         ff_probe_log(@"CC_MD5", ra, [NSString stringWithFormat:@"in=%@ out=%s", inp, hex]);
-        if ((off == 0x91b3284 || off == 0x91b422c || off == 0x9348d18) && cnt < 15) {
+        if ((off == 0x91b3284 || off == 0x91b422c) && cnt < 15) {
             ff_log_stack([NSString stringWithFormat:@"CC_MD5 off=0x%lx", (unsigned long)off]);
+        }
+        if (off == 0x9348d18) {
+            static int c72 = 0;
+            if (c72 < 4) {
+                c72++;
+                ff_log_stack([NSString stringWithFormat:@"CC_MD5 72hex#%d", c72]);
+                if (data) {
+                    uintptr_t a = (uintptr_t)data;
+                    uintptr_t pg = a & ~(uintptr_t)0xFFF;
+                    size_t loff = (size_t)(a - pg);
+                    size_t wstart = loff > 80 ? loff - 80 : 0;
+                    size_t wend = loff + (size_t)len + 80;
+                    if (wend > 4096) wend = 4096;
+                    if (wend > loff + (size_t)len) {
+                        const uint8_t *w = (const uint8_t *)(pg + wstart);
+                        size_t wl = wend - wstart, pos2 = 0;
+                        while (pos2 < wl) {
+                            size_t ch = wl - pos2 > 180 ? 180 : wl - pos2;
+                            fflog([NSString stringWithFormat:@"MD5WIN loff=%zu [%zu+%zu/%zu] %@", loff, pos2, ch, wl, ff_hexstr(w + pos2, ch)]);
+                            pos2 += ch;
+                        }
+                    }
+                }
+            }
         }
     }
     return r;
@@ -1236,8 +1252,9 @@ static void setup_swizzles(void) {
             {"lstat", (void *)my_lstat, (void **)&orig_lstat},
             {"fopen", (void *)my_fopen, (void **)&orig_fopen},
             {"open", (void *)my_open, (void **)&orig_open},
+            {"connect", (void *)my_connect, (void **)&orig_connect},
         };
-        int brc = rebind_symbols(rb, 9);
+        int brc = rebind_symbols(rb, 10);
         fflog([NSString stringWithFormat:@"fishhook rc=%d", brc]);
         Class js = [NSJSONSerialization class];
         ff_swizzle(js, @selector(dataWithJSONObject:options:error:), @selector(ff_dataWithJSONObject:options:error:), YES);
