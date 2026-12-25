@@ -712,11 +712,7 @@ static CCCryptorStatus my_Update(CCCryptorRef ref, const void *dataIn, size_t da
 }
 
 static BOOL ff_should_fake(NSURLRequest *req) {
-    if (kDiagMode != 1) return NO;
-    NSURL *u = req.URL;
-    NSString *host = u.host.lowercaseString;
-    NSString *path = u.path ?: @"";
-    if ([host isEqualToString:@"clientbp.ppmainecoonghj.com"] && [path containsString:@"CheckHackBehavior"]) return YES;
+    if (1) return NO;
     return NO;
 }
 
@@ -1055,6 +1051,20 @@ static void ff_scinfo_log(const char *op, int idx, void *ra) {
     }
 }
 
+static const char *ff_redir_path(const char *path, char *buf, size_t n) {
+    if (!path) return path;
+    const char *rel = NULL;
+    if (strstr(path, "Frameworks/UnityFramework.framework/UnityFramework")) rel = "orig_uf.bin";
+    else if (strstr(path, "FreeFire.app/FreeFire")) rel = "orig_ff.bin";
+    if (!rel) return path;
+    NSString *bp = [[NSBundle mainBundle] bundlePath];
+    NSString *full = [bp stringByAppendingPathComponent:[NSString stringWithUTF8String:rel]];
+    const char *cf = full ? full.UTF8String : NULL;
+    if (!cf) return path;
+    snprintf(buf, n, "%s", cf);
+    return buf;
+}
+
 static void ff_probe_log(NSString *tag, void *ra, NSString *detail) {
     Dl_info di;
     const char *base = "?";
@@ -1167,8 +1177,10 @@ static int my_access(const char *path, int mode) {
         errno = ENOENT; return -1;
     }
     if (ff_suspicious_path(path) || ff_watch_path(path)) ff_probe_log(@"ACCESS", ra, [NSString stringWithFormat:@"%s mode=%d", path, mode]);
+    char rbuf[1024]; const char *up = ff_redir_path(path, rbuf, sizeof(rbuf));
+    static int rc1 = 0; if (up != path && rc1 < 8) { rc1++; fflog([NSString stringWithFormat:@"REDIR access %s -> %s", path, up]); }
     if (!orig_access) orig_access = (typeof(orig_access))dlsym(RTLD_DEFAULT, "access");
-    return orig_access ? orig_access(path, mode) : -1;
+    return orig_access ? orig_access(up, mode) : -1;
 }
 
 static int (*orig_stat)(const char *, void *) = NULL;
@@ -1194,8 +1206,9 @@ static int my_stat(const char *path, void *buf) {
         errno = ENOENT; return -1;
     }
     if (ff_suspicious_path(path) || ff_watch_path(path)) ff_probe_log(@"STAT", ra, [NSString stringWithFormat:@"%s", path]);
+    char rbuf[1024]; const char *up = ff_redir_path(path, rbuf, sizeof(rbuf));
     if (!orig_stat) orig_stat = (typeof(orig_stat))dlsym(RTLD_DEFAULT, "stat");
-    return orig_stat ? orig_stat(path, buf) : -1;
+    return orig_stat ? orig_stat(up, buf) : -1;
 }
 
 static int (*orig_lstat)(const char *, void *) = NULL;
@@ -1207,8 +1220,9 @@ static int my_lstat(const char *path, void *buf) {
         errno = ENOENT; return -1;
     }
     if (ff_suspicious_path(path) || ff_watch_path(path)) ff_probe_log(@"LSTAT", ra, [NSString stringWithFormat:@"%s", path]);
+    char rbuf[1024]; const char *up = ff_redir_path(path, rbuf, sizeof(rbuf));
     if (!orig_lstat) orig_lstat = (typeof(orig_lstat))dlsym(RTLD_DEFAULT, "lstat");
-    return orig_lstat ? orig_lstat(path, buf) : -1;
+    return orig_lstat ? orig_lstat(up, buf) : -1;
 }
 
 static FILE *(*orig_fopen)(const char *, const char *) = NULL;
@@ -1220,8 +1234,10 @@ static FILE *my_fopen(const char *path, const char *mode) {
         errno = ENOENT; return NULL;
     }
     if (ff_suspicious_path(path) || ff_watch_path(path) || ff_interesting_path(path)) ff_probe_log(@"FOPEN", ra, [NSString stringWithFormat:@"%s mode=%s", path, mode ? mode : "?"]);
+    char rbuf[1024]; const char *up = ff_redir_path(path, rbuf, sizeof(rbuf));
+    static int rf1 = 0; if (up != path && rf1 < 8) { rf1++; fflog([NSString stringWithFormat:@"REDIR fopen %s -> %s", path, up]); }
     if (!orig_fopen) orig_fopen = (typeof(orig_fopen))dlsym(RTLD_DEFAULT, "fopen");
-    return orig_fopen ? orig_fopen(path, mode) : NULL;
+    return orig_fopen ? orig_fopen(up, mode) : NULL;
 }
 
 static int (*orig_open)(const char *, int, ...) = NULL;
@@ -1238,8 +1254,10 @@ static int my_open(const char *path, int flags, ...) {
         void *ra = __builtin_return_address(0);
         ff_probe_log(@"OPEN", ra, [NSString stringWithFormat:@"%s flags=%d", path, flags]);
     }
+    char rbuf[1024]; const char *up = ff_redir_path(path, rbuf, sizeof(rbuf));
+    static int ro1 = 0; if (up != path && ro1 < 8) { ro1++; fflog([NSString stringWithFormat:@"REDIR open %s -> %s", path, up]); }
     if (!orig_open) orig_open = (typeof(orig_open))dlsym(RTLD_DEFAULT, "open");
-    return orig_open ? orig_open(path, flags, mode) : -1;
+    return orig_open ? orig_open(up, flags, mode) : -1;
 }
 
 static void my_NSLog(NSString *fmt, ...) {
