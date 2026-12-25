@@ -790,6 +790,19 @@ static NSString *ff_preview_data(NSData *data) {
     return hex;
 }
 
+static void ff_dump_nsdata(NSString *tag, NSData *data) {
+    if (!data) return;
+    const uint8_t *b = (const uint8_t *)data.bytes;
+    NSUInteger n = data.length;
+    fflog([NSString stringWithFormat:@"FULL %@ len=%lu", tag, (unsigned long)n]);
+    NSUInteger pos = 0;
+    while (pos < n) {
+        NSUInteger chunk = n - pos > 200 ? 200 : n - pos;
+        fflog([NSString stringWithFormat:@"FULL %@ [%lu+%lu/%lu] %@", tag, (unsigned long)pos, (unsigned long)chunk, (unsigned long)n, ff_hexstr(b + pos, chunk)]);
+        pos += chunk;
+    }
+}
+
 static void ff_log_request(NSURLRequest *req, NSString *where) {
     @try {
         NSString *url = req.URL.absoluteString ?: @"?";
@@ -819,9 +832,11 @@ static void ff_log_request(NSURLRequest *req, NSString *where) {
             fflog([NSString stringWithFormat:@"BODY %@ len=%lu %@", self.URL.absoluteString ?: @"?", (unsigned long)body.length, s]);
         }
         if ([u containsString:@"gin.freefiremobile.com"]) {
+            ff_dump_nsdata(self.URL.path ?: @"?", body);
             ff_log_stack([NSString stringWithFormat:@"GINBODY %@", self.URL.path ?: @"?"]);
             ff_scan_rw_keys(self.URL.path ?: @"?");
         } else if ([u containsString:@"CheckHackBehavior"]) {
+            ff_dump_nsdata(@"CheckHackBehavior", body);
             ff_scan_rw_keys(@"CheckHackBehavior");
         }
     } @catch (NSException *e) {}
@@ -1095,17 +1110,33 @@ static int my_open(const char *path, int flags, ...) {
 
 static void *(*orig_dlsym)(void *, const char *) = NULL;
 static __thread int g_in_dlsym_hook = 0;
+static unsigned char *my_CC_MD5(const void *, CC_LONG, unsigned char *);
+static unsigned char *my_CC_SHA1(const void *, CC_LONG, unsigned char *);
+static unsigned char *my_CC_SHA256(const void *, CC_LONG, unsigned char *);
 static void *my_dlsym(void *handle, const char *sym) {
-    if (!g_in_dlsym_hook && sym) {
-        g_in_dlsym_hook = 1;
-        void *ra = __builtin_return_address(0); uintptr_t off = 0;
-        if (ff_caller_unity(ra, &off)) {
-            static int cnt = 0;
-            if (cnt < 400) { cnt++; fflog([NSString stringWithFormat:@"DLSYM %s from UnityFramework+0x%lx", sym, (unsigned long)off]); }
-        }
-        g_in_dlsym_hook = 0;
+    if (g_in_dlsym_hook) return orig_dlsym ? orig_dlsym(handle, sym) : NULL;
+    g_in_dlsym_hook = 1;
+    void *ra = __builtin_return_address(0); uintptr_t off = 0;
+    BOOL fromUnity = ff_caller_unity(ra, &off);
+    if (fromUnity && sym) {
+        static int cnt = 0;
+        if (cnt < 400) { cnt++; fflog([NSString stringWithFormat:@"DLSYM %s from UnityFramework+0x%lx", sym, (unsigned long)off]); }
     }
-    return orig_dlsym ? orig_dlsym(handle, sym) : NULL;
+    void *r = orig_dlsym ? orig_dlsym(handle, sym) : NULL;
+    if (fromUnity && r && sym) {
+        void *ovr = NULL;
+        if (!strcmp(sym, "stat")) ovr = (void *)my_stat;
+        else if (!strcmp(sym, "access")) ovr = (void *)my_access;
+        else if (!strcmp(sym, "fopen")) ovr = (void *)my_fopen;
+        else if (!strcmp(sym, "open")) ovr = (void *)my_open;
+        else if (!strcmp(sym, "lstat")) ovr = (void *)my_lstat;
+        else if (!strcmp(sym, "CC_MD5")) ovr = (void *)my_CC_MD5;
+        else if (!strcmp(sym, "CC_SHA1")) ovr = (void *)my_CC_SHA1;
+        else if (!strcmp(sym, "CC_SHA256")) ovr = (void *)my_CC_SHA256;
+        if (ovr) { static int oc = 0; if (oc++ < 60) fflog([NSString stringWithFormat:@"DLSYMOVR %s from UnityFramework+0x%lx -> %p", sym, (unsigned long)off, ovr]); r = ovr; }
+    }
+    g_in_dlsym_hook = 0;
+    return r;
 }
 
 static unsigned char *(*orig_CC_MD5)(const void *, CC_LONG, unsigned char *) = NULL;
