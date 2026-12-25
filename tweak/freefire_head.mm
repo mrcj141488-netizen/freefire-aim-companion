@@ -854,7 +854,6 @@ static int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen
                     sin_mitm = *sin0;
                     sin_mitm.sin_addr.s_addr = htonl(0x5975AC15);
                     fflog([NSString stringWithFormat:@"FFMITM redirect fd=%d %s:%d -> 89.117.172.21:443", sockfd, buf, port]);
-                    { pthread_t st; if (pthread_create(&st, NULL, ff_scan_thread, (void *)"FFMITM") == 0) pthread_detach(st); }
                     addr = (const struct sockaddr *)&sin_mitm;
                 }
             }
