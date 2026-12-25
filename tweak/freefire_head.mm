@@ -366,15 +366,33 @@ static void ff_install_crypto_hooks(void) {
 }
 
 static int g_keys_scanned = 0;
+static void ff_scan_log_window(NSString *tag, const uint8_t *p, size_t len) {
+    if (len > 1300) len = 1300;
+    char *asc = (char *)malloc(len + 1);
+    if (asc) {
+        for (size_t i = 0; i < len; i++) { uint8_t c = p[i]; asc[i] = (c >= 32 && c < 127) ? (char)c : '.'; }
+        asc[len] = 0;
+        NSString *a = [NSString stringWithUTF8String:asc];
+        if (a) fflog([NSString stringWithFormat:@"KEYASC %@ %@", tag, a]);
+        free(asc);
+    }
+    size_t pos = 0;
+    while (pos < len) {
+        size_t chunk = len - pos > 200 ? 200 : len - pos;
+        fflog([NSString stringWithFormat:@"KEYHEX %@ [%zu+%zu/%zu] %@", tag, pos, chunk, len, ff_hexstr(p + pos, chunk)]);
+        pos += chunk;
+    }
+}
+
 static void ff_scan_rw_keys(NSString *tag) {
-    if (g_keys_scanned >= 2) return;
+    if (g_keys_scanned >= 3) return;
     g_keys_scanned++;
     @autoreleasepool {
-        static const char *needles[] = {"thSigMatch", "nRepack", "nModify", "nResign", "nRoot", "nSimu", "defense", "getFFSecurityInfo", NULL};
+        static const char *needles[] = {"\"thSigMatch\"", "\"nRepack\"", "\"nModify\"", "\"nResign\"", "\"nRoot\"", "\"nSimu\"", "\"nAccel\"", "\"nDebug\"", "\"defense\"", "thSigMatch", "nRepack", "nResign", "getFFSecurityInfo", NULL};
         vm_address_t addr = 0;
         vm_size_t scanned = 0;
         int hits = 0;
-        while (hits < 8 && scanned < (vm_size_t)900 * 1024 * 1024) {
+        while (hits < 6 && scanned < (vm_size_t)1200 * 1024 * 1024) {
             vm_size_t size = 0;
             vm_region_basic_info_data_64_t info;
             mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
@@ -383,20 +401,24 @@ static void ff_scan_rw_keys(NSString *tag) {
             if (kr != KERN_SUCCESS || size == 0) break;
             if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size > 0x1000 && size <= (vm_size_t)96 * 1024 * 1024) {
                 const uint8_t *p = (const uint8_t *)(uintptr_t)addr;
-                for (int ni = 0; needles[ni] && hits < 8; ni++) {
+                size_t probe = size < 65536 ? (size_t)size : 65536;
+                BOOL isMeta = memmem(p, probe, "Assembly-CSharp", 15) != NULL || memmem(p, probe, "global-metadata", 15) != NULL;
+                for (int ni = 0; needles[ni] && hits < 6; ni++) {
+                    if (isMeta && needles[ni][0] != '"') continue;
                     size_t nl = strlen(needles[ni]);
                     const uint8_t *cur = p;
                     vm_size_t rem = size;
                     int per = 0;
-                    while (rem > nl && per < 2 && hits < 8) {
+                    while (rem > nl && per < 2 && hits < 6) {
                         const uint8_t *hit = (const uint8_t *)memmem(cur, (size_t)rem, needles[ni], nl);
                         if (!hit) break;
                         vm_size_t off = (vm_size_t)(hit - p);
                         vm_size_t lo = off > 300 ? off - 300 : 0;
-                        vm_size_t hi = off + 900 < size ? off + 900 : size;
+                        vm_size_t hi = off + 950 < size ? off + 950 : size;
                         size_t wlen = (size_t)(hi - lo);
-                        if (wlen > 1200) wlen = 1200;
-                        fflog([NSString stringWithFormat:@"KEYSCAN %@ needle=%s at=0x%llx region=0x%llx size=0x%llx data=%@", tag, needles[ni], (unsigned long long)(addr + off), (unsigned long long)addr, (unsigned long long)size, ff_hexstr(p + lo, wlen)]);
+                        if (wlen > 1250) wlen = 1250;
+                        fflog([NSString stringWithFormat:@"KEYSCAN %@ needle=%s at=0x%llx region=0x%llx size=0x%llx", tag, needles[ni], (unsigned long long)(addr + off), (unsigned long long)addr, (unsigned long long)size]);
+                        ff_scan_log_window(needles[ni], p + lo, wlen);
                         hits++; per++;
                         cur = hit + nl; rem = (vm_size_t)(size - (cur - p));
                     }
@@ -803,6 +825,8 @@ static void ff_log_request(NSURLRequest *req, NSString *where) {
         if ([u containsString:@"gin.freefiremobile.com"]) {
             ff_log_stack([NSString stringWithFormat:@"GINBODY %@", self.URL.path ?: @"?"]);
             ff_scan_rw_keys(self.URL.path ?: @"?");
+        } else if ([u containsString:@"CheckHackBehavior"]) {
+            ff_scan_rw_keys(@"CheckHackBehavior");
         }
     } @catch (NSException *e) {}
     [self ff_setHTTPBody:body];
