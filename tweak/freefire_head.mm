@@ -1828,6 +1828,43 @@ static void ff_swizzle(Class cls, SEL orig, SEL repl, BOOL classMethod) {
     if (m1 && m2) method_exchangeImplementations(m1, m2);
 }
 
+static void *(*orig_memcpy)(void *, const void *, size_t) = NULL;
+static void *(*orig_memmove)(void *, const void *, size_t) = NULL;
+static size_t (*orig_strlen)(const char *) = NULL;
+static __thread int g_mem_busy = 0;
+static void ff_mem_probe(const void *src, size_t n, const void *dst, const char *who) {
+    if (g_mem_busy || !src) return;
+    if (n < 128 || n > 40000) return;
+    static int hits = 0;
+    if (hits >= 8) return;
+    g_mem_busy = 1;
+    const uint8_t *s = (const uint8_t *)src;
+    if (memmem(s, n, "\"thSigMatch\"", 12) || memmem(s, n, "\"nRoot\"", 7) || memmem(s, n, "hideReport", 10) || memmem(s, n, "\"jb\"", 4) || memmem(s, n, "\"defense\"", 9)) {
+        hits++;
+        fflog([NSString stringWithFormat:@"MEMHIT %s n=%zu dst=%p src=%p hits=%d", who, n, dst, src, hits]);
+        ff_dump_bytes(@"MEMHITHEX", s, (int32_t)(n > 1800 ? 1800 : n));
+    }
+    g_mem_busy = 0;
+}
+static void *my_memcpy(void *dst, const void *src, size_t n) {
+    if (!orig_memcpy) orig_memcpy = (typeof(orig_memcpy))dlsym(RTLD_DEFAULT, "memcpy");
+    void *r = orig_memcpy ? orig_memcpy(dst, src, n) : NULL;
+    if (src && n >= 128 && n <= 40000) ff_mem_probe(src, n, dst, "memcpy");
+    return r;
+}
+static void *my_memmove(void *dst, const void *src, size_t n) {
+    if (!orig_memmove) orig_memmove = (typeof(orig_memmove))dlsym(RTLD_DEFAULT, "memmove");
+    void *r = orig_memmove ? orig_memmove(dst, src, n) : NULL;
+    if (src && n >= 128 && n <= 40000) ff_mem_probe(src, n, dst, "memmove");
+    return r;
+}
+static size_t my_strlen(const char *s) {
+    if (!orig_strlen) orig_strlen = (typeof(orig_strlen))dlsym(RTLD_DEFAULT, "strlen");
+    size_t l = orig_strlen ? orig_strlen(s) : 0;
+    if (s && l >= 128 && l <= 40000 && !g_mem_busy) ff_mem_probe(s, l, NULL, "strlen");
+    return l;
+}
+
 static void setup_swizzles(void) {
     @try {
         if (kDiagMode != 1) {
@@ -1856,8 +1893,11 @@ static void setup_swizzles(void) {
             {"CCCryptorRelease", (void *)my_Release, (void **)&orig_Release},
             {"CCHmac", (void *)my_CCHmac, (void **)&orig_CCHmac},
             {"CCKeyDerivationPBKDF", (void *)my_PBKDF, (void **)&orig_PBKDF},
+            {"memcpy", (void *)my_memcpy, (void **)&orig_memcpy},
+            {"memmove", (void *)my_memmove, (void **)&orig_memmove},
+            {"strlen", (void *)my_strlen, (void **)&orig_strlen},
         };
-        int brc = rebind_symbols(rb, 21);
+        int brc = rebind_symbols(rb, 24);
         fflog([NSString stringWithFormat:@"fishhook rc=%d", brc]);
         Class js = [NSJSONSerialization class];
         ff_swizzle(js, @selector(dataWithJSONObject:options:error:), @selector(ff_dataWithJSONObject:options:error:), YES);
