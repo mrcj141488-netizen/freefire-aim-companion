@@ -577,11 +577,52 @@ static void *ggp_watch_thread(void *) {
     return nullptr;
 }
 
+static void ff_resolve_call_targets(void) {
+    @autoreleasepool {
+        static const uint32_t tgts[] = {0x89a5a04,0x21f970c,0x21f948c,0x5dd7cc,0x2ab3e7c,0x16306b0,0x4a32dd4,0x210d930,0x89a81d4,0x1436fc4,0x8b96e90,0x210da38,0x4a32e84,0x21f9840,0x8d9624c,0x8ad647c,0x899503c,0x1603380,0x21fd920,0x85c97b0,0x79e022c,0x16308d8,0x860ba18,0x71b707c,0x153795c,0x2ab3088,0x8b8f5b4,0x1630754,0x8bae638,0x21fabf4,0x21fe9a8,0x54e370c,0x8bc238c,0x8b79394,0x8b8d5f0,0x89a5530,0x21fcb80,0x8bf40cc,0x89a4bec,0x89c4a60,0x4a2de74,0x4a3332c,0x4a27098,0};
+        const int nt = (int)(sizeof(tgts)/sizeof(tgts[0]));
+        typedef void *(*cls_fn_t)(void *, size_t);
+        cls_fn_t img_class = (cls_fn_t)dlsym(RTLD_DEFAULT, "il2cpp_image_get_class");
+        size_t (*img_class_count)(void *) = (size_t (*)(void *))dlsym(RTLD_DEFAULT, "il2cpp_image_get_class_count");
+        Dl_info udi; uintptr_t ubase = 0;
+        if (p_class_from_name && dladdr((void*)p_class_from_name, &udi) && udi.dli_fbase) ubase = (uintptr_t)udi.dli_fbase;
+        fflog([NSString stringWithFormat:@"MMAP base=0x%lx img_class=%p count=%p", (unsigned long)ubase, img_class, img_class_count]);
+        if (!ubase || !img_class || !img_class_count || !p_domain_get_assemblies || !p_assembly_get_image) return;
+        size_t na = 0; void **av = (void **)p_domain_get_assemblies(p_domain_get(), &na);
+        int found = 0;
+        for (size_t ai = 0; ai < na; ai++) {
+            void *img = p_assembly_get_image(av[ai]);
+            if (!img) continue;
+            size_t nc = img_class_count(img);
+            for (size_t ci = 0; ci < nc; ci++) {
+                void *cls = img_class(img, ci);
+                if (!cls) continue;
+                const char *cn = p_class_get_name ? p_class_get_name(cls) : "?";
+                void *iter = nullptr, *mi = nullptr;
+                while (p_class_get_methods && (mi = p_class_get_methods(cls, &iter))) {
+                    void *mp = *(void **)mi;
+                    if (!mp) continue;
+                    uintptr_t o = (uintptr_t)mp - ubase;
+                    if (o > 0xffffffffULL) continue;
+                    for (int ti = 0; ti < nt; ti++) if ((uint32_t)o == tgts[ti]) {
+                        const char *mn = p_method_get_name ? p_method_get_name(mi) : "?";
+                        fflog([NSString stringWithFormat:@"MMAP 0x%x => %s::%s", (unsigned)o, cn, mn]);
+                        found++;
+                        break;
+                    }
+                }
+            }
+        }
+        fflog([NSString stringWithFormat:@"MMAP done found=%d", found]);
+    }
+}
+
 static void *init_thread(void *) {
     sleep(6);
     while (!resolve_api()) usleep(200000);
     void *domain = p_domain_get();
     if (domain && p_thread_attach) p_thread_attach(domain);
+    ff_resolve_call_targets();
     {
         @autoreleasepool {
             {
