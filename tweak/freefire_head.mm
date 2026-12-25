@@ -447,7 +447,7 @@ static void ff_scan_later(int ms) {
     pthread_create(&t, &at, ff_scan_delayed_thread, (void *)(intptr_t)ms); pthread_attr_destroy(&at);
 }
 
-static IMP g_orig_GGP = NULL;static IMP g_orig_GGP = NULL;
+static IMP g_orig_GGP = NULL;
 static id ff_GGP_getFFSecurityInfo(id self, SEL _cmd) {
     id r = g_orig_GGP ? ((id (*)(id, SEL))g_orig_GGP)(self, _cmd) : nil;
     @autoreleasepool {
