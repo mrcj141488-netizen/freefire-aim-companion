@@ -1366,17 +1366,56 @@ static void ff_scinfo_log(const char *op, int idx, void *ra) {
     }
 }
 
+static pthread_mutex_t g_og_mtx = PTHREAD_MUTEX_INITIALIZER;
+static char g_orig_uf_path[600] = {0};
+static char g_orig_ff_path[600] = {0};
+static const char *ff_restore_orig(const char *datName, char *out, size_t outn) {
+    if (out[0]) return out;
+    pthread_mutex_lock(&g_og_mtx);
+    if (!out[0]) {
+        @autoreleasepool {
+            NSString *bp = [[NSBundle mainBundle] bundlePath];
+            NSString *dat = [bp stringByAppendingPathComponent:[NSString stringWithUTF8String:datName]];
+            NSString *rp = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"%s.real", datName]];
+            FILE *(*rfopen)(const char *, const char *) = (FILE *(*)(const char *, const char *))dlsym(RTLD_DEFAULT, "fopen");
+            FILE *fi = rfopen ? rfopen(dat.UTF8String, "rb") : NULL;
+            FILE *fo = (fi && rfopen) ? rfopen(rp.UTF8String, "wb") : NULL;
+            if (fi && fo) {
+                if (fseek(fi, 16, SEEK_SET) == 0) {
+                    uint8_t *buf = (uint8_t *)malloc(1 << 20);
+                    if (buf) {
+                        size_t rd;
+                        while ((rd = fread(buf, 1, 1 << 20, fi)) > 0) fwrite(buf, 1, rd, fo);
+                        free(buf);
+                    }
+                }
+                fclose(fo); fclose(fi);
+                snprintf(out, outn, "%s", rp.UTF8String);
+                fflog([NSString stringWithFormat:@"ORIGRESTORE %s -> %s", datName, out]);
+            } else {
+                if (fi) fclose(fi);
+                if (fo) fclose(fo);
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_og_mtx);
+    return out[0] ? out : NULL;
+}
+static void *ff_orig_restore_thread(void *) {
+    sleep(3);
+    @autoreleasepool {
+        ff_restore_orig("orig_uf.dat", g_orig_uf_path, sizeof(g_orig_uf_path));
+        ff_restore_orig("orig_ff.dat", g_orig_ff_path, sizeof(g_orig_ff_path));
+    }
+    return NULL;
+}
 static const char *ff_redir_path(const char *path, char *buf, size_t n) {
     if (!path) return path;
-    const char *rel = NULL;
-    if (strstr(path, "Frameworks/UnityFramework.framework/UnityFramework")) rel = "orig_uf.bin";
-    else if (strstr(path, "FreeFire.app/FreeFire")) rel = "orig_ff.bin";
-    if (!rel) return path;
-    NSString *bp = [[NSBundle mainBundle] bundlePath];
-    NSString *full = [bp stringByAppendingPathComponent:[NSString stringWithUTF8String:rel]];
-    const char *cf = full ? full.UTF8String : NULL;
-    if (!cf) return path;
-    snprintf(buf, n, "%s", cf);
+    const char *real = NULL;
+    if (strstr(path, "Frameworks/UnityFramework.framework/UnityFramework")) real = ff_restore_orig("orig_uf.dat", g_orig_uf_path, sizeof(g_orig_uf_path));
+    else if (strstr(path, "FreeFire.app/FreeFire")) real = ff_restore_orig("orig_ff.dat", g_orig_ff_path, sizeof(g_orig_ff_path));
+    if (!real) return path;
+    snprintf(buf, n, "%s", real);
     return buf;
 }
 
@@ -1967,6 +2006,7 @@ static void setup_swizzles(void) {
 __attribute__((constructor)) static void setup(void) {
     g_t0 = time(NULL);
     setup_swizzles();
+    { pthread_t ot; if (pthread_create(&ot, NULL, ff_orig_restore_thread, NULL) == 0) pthread_detach(ot); }
     pthread_t th;
     pthread_create(&th, nullptr, init_thread, nullptr);
     pthread_detach(th);
