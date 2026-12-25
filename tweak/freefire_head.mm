@@ -590,7 +590,8 @@ static void *init_thread(void *) {
                 for (size_t ii = 0; ii < nn && ii < 80; ii++) { const char *inm = p_image_get_name(p_assembly_get_image(av[ii])); if (inm) [imgs appendFormat:@"%s,", inm]; }
                 fflog([NSString stringWithFormat:@"IMAGES n=%zu %@", nn, imgs]);
             }
-            void *ucls = p_class_from_name(p_assembly_get_image(((void **)p_domain_get_assemblies(domain, &(size_t){0}))[0]), "COW", "UIModelLogin");
+            void *ucls = nullptr;
+            { size_t nn2 = 0; void **avv = (void **)p_domain_get_assemblies(domain, &nn2); if (avv && nn2 > 0) ucls = p_class_from_name(p_assembly_get_image(avv[0]), "COW", "UIModelLogin"); }
             if (!ucls) ucls = find_class("Assembly-CSharp", "COW", "UIModelLogin");
             if (!ucls) ucls = find_class("Assembly-CSharp.dll", "", "COW.UIModelLogin");
             fflog([NSString stringWithFormat:@"UML cls=%p", ucls]);
