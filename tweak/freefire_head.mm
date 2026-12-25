@@ -493,14 +493,24 @@ static void ff_hook_ggp(void) {
 static void *ggp_call_thread(void *) {
     sleep(22);
     if (!g_orig_GGP || !g_ggp_cls) { fflog(@"GGPCALL no hook"); return NULL; }
-    fflog([NSString stringWithFormat:@"GGPCALL start isClass=%d", (int)g_ggp_isClass]);
-    @try {
-        id recv = g_ggp_isClass ? (id)g_ggp_cls : (id)[[g_ggp_cls alloc] init];
-        id r = ((id (*)(id, SEL))g_orig_GGP)(recv, g_ggp_sel);
-        NSString *desc = r ? [NSString stringWithFormat:@"%@", r] : @"nil";
-        if (desc.length > 1500) desc = [desc substringToIndex:1500];
-        fflog([NSString stringWithFormat:@"GGPCALL ret(%@) %@", r ? NSStringFromClass([r class]) : @"nil", desc]);
-    } @catch (NSException *e) { fflog([NSString stringWithFormat:@"GGPCALL exc %@", e]); }
+    for (int it = 0; it < 3; it++) {
+        @autoreleasepool {
+            @try {
+                id recv = g_ggp_isClass ? (id)g_ggp_cls : (id)[[g_ggp_cls alloc] init];
+                id r = ((id (*)(id, SEL))g_orig_GGP)(recv, g_ggp_sel);
+                NSString *desc = r ? [NSString stringWithFormat:@"%@", r] : @"nil";
+                NSUInteger total = desc.length;
+                fflog([NSString stringWithFormat:@"GGPCALL#%d len=%lu cls=%@", it + 1, (unsigned long)total, r ? NSStringFromClass([r class]) : @"nil"]);
+                NSUInteger pos = 0;
+                while (pos < total) {
+                    NSUInteger ch = total - pos > 170 ? 170 : total - pos;
+                    fflog([NSString stringWithFormat:@"GGPRET#%d [%lu+%lu/%lu] %@", it + 1, (unsigned long)pos, (unsigned long)ch, (unsigned long)total, [desc substringWithRange:NSMakeRange(pos, ch)]]);
+                    pos += ch;
+                }
+            } @catch (NSException *e) { fflog([NSString stringWithFormat:@"GGPCALL exc %@", e]); }
+        }
+        sleep(2);
+    }
     return NULL;
 }
 
