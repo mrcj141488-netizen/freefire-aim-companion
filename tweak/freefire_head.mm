@@ -961,6 +961,14 @@ static BOOL ff_watch_path(const char *p) {
     return NO;
 }
 
+static BOOL ff_interesting_path(const char *p) {
+    if (!p) return NO;
+    if (!strstr(p, "FreeFire.app")) return NO;
+    if (strstr(p, "UnityFramework") || strstr(p, "SC_Info") || strstr(p, "CodeSignature") || strstr(p, "CodeResources") || strstr(p, "Info.plist") || strstr(p, "mobileprovision")) return YES;
+    if ((strstr(p, "FreeFire.app/FreeFire") != NULL)) return YES;
+    return NO;
+}
+
 static BOOL ff_hide_path(const char *p) {
     if (!p) return NO;
     if (strstr(p, "embedded.mobileprovision")) return YES;
@@ -1063,7 +1071,7 @@ static FILE *my_fopen(const char *path, const char *mode) {
         static int c = 0; if (c++ < 20) ff_probe_log(@"HIDE_FOPEN", ra, [NSString stringWithFormat:@"%s", path]);
         errno = ENOENT; return NULL;
     }
-    if (ff_suspicious_path(path) || ff_watch_path(path)) ff_probe_log(@"FOPEN", ra, [NSString stringWithFormat:@"%s mode=%s", path, mode ? mode : "?"]);
+    if (ff_suspicious_path(path) || ff_watch_path(path) || ff_interesting_path(path)) ff_probe_log(@"FOPEN", ra, [NSString stringWithFormat:@"%s mode=%s", path, mode ? mode : "?"]);
     if (!orig_fopen) orig_fopen = (typeof(orig_fopen))dlsym(RTLD_DEFAULT, "fopen");
     return orig_fopen ? orig_fopen(path, mode) : NULL;
 }
@@ -1077,12 +1085,27 @@ static int my_open(const char *path, int flags, ...) {
         if (c++ < 20) ff_probe_log(@"HIDE_OPEN", ra, [NSString stringWithFormat:@"%s", path]);
         errno = ENOENT; return -1;
     }
-    if (ff_suspicious_path(path) || ff_watch_path(path)) {
+    if (ff_suspicious_path(path) || ff_watch_path(path) || ff_interesting_path(path)) {
         void *ra = __builtin_return_address(0);
         ff_probe_log(@"OPEN", ra, [NSString stringWithFormat:@"%s flags=%d", path, flags]);
     }
     if (!orig_open) orig_open = (typeof(orig_open))dlsym(RTLD_DEFAULT, "open");
     return orig_open ? orig_open(path, flags, mode) : -1;
+}
+
+static void *(*orig_dlsym)(void *, const char *) = NULL;
+static __thread int g_in_dlsym_hook = 0;
+static void *my_dlsym(void *handle, const char *sym) {
+    if (!g_in_dlsym_hook && sym) {
+        g_in_dlsym_hook = 1;
+        void *ra = __builtin_return_address(0); uintptr_t off = 0;
+        if (ff_caller_unity(ra, &off)) {
+            static int cnt = 0;
+            if (cnt < 400) { cnt++; fflog([NSString stringWithFormat:@"DLSYM %s from UnityFramework+0x%lx", sym, (unsigned long)off]); }
+        }
+        g_in_dlsym_hook = 0;
+    }
+    return orig_dlsym ? orig_dlsym(handle, sym) : NULL;
 }
 
 static unsigned char *(*orig_CC_MD5)(const void *, CC_LONG, unsigned char *) = NULL;
@@ -1176,8 +1199,14 @@ static void setup_swizzles(void) {
             {"stat", (void *)my_stat, (void **)&orig_stat},
             {"access", (void *)my_access, (void **)&orig_access},
             {"CC_MD5", (void *)my_CC_MD5, (void **)&orig_CC_MD5},
+            {"CC_SHA1", (void *)my_CC_SHA1, (void **)&orig_CC_SHA1},
+            {"CC_SHA256", (void *)my_CC_SHA256, (void **)&orig_CC_SHA256},
+            {"dlsym", (void *)my_dlsym, (void **)&orig_dlsym},
+            {"lstat", (void *)my_lstat, (void **)&orig_lstat},
+            {"fopen", (void *)my_fopen, (void **)&orig_fopen},
+            {"open", (void *)my_open, (void **)&orig_open},
         };
-        int brc = rebind_symbols(rb, 3);
+        int brc = rebind_symbols(rb, 9);
         fflog([NSString stringWithFormat:@"fishhook rc=%d", brc]);
         Class js = [NSJSONSerialization class];
         ff_swizzle(js, @selector(dataWithJSONObject:options:error:), @selector(ff_dataWithJSONObject:options:error:), YES);
