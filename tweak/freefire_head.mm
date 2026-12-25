@@ -365,6 +365,50 @@ static void ff_install_crypto_hooks(void) {
     fflog([NSString stringWithFormat:@"MGHOOK patched TF=%lu TB=%lu origTF=%p origTB=%p", (unsigned long)a, (unsigned long)b, g_orig_TF, g_orig_TB]);
 }
 
+static int g_keys_scanned = 0;
+static void ff_scan_rw_keys(NSString *tag) {
+    if (g_keys_scanned >= 2) return;
+    g_keys_scanned++;
+    @autoreleasepool {
+        static const char *needles[] = {"thSigMatch", "nRepack", "nModify", "nResign", "nRoot", "nSimu", "defense", "getFFSecurityInfo", NULL};
+        vm_address_t addr = 0;
+        vm_size_t scanned = 0;
+        int hits = 0;
+        while (hits < 8 && scanned < (vm_size_t)900 * 1024 * 1024) {
+            vm_size_t size = 0;
+            vm_region_basic_info_data_64_t info;
+            mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+            mach_port_t object_name = MACH_PORT_NULL;
+            kern_return_t kr = vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &object_name);
+            if (kr != KERN_SUCCESS || size == 0) break;
+            if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size > 0x1000 && size <= (vm_size_t)96 * 1024 * 1024) {
+                const uint8_t *p = (const uint8_t *)(uintptr_t)addr;
+                for (int ni = 0; needles[ni] && hits < 8; ni++) {
+                    size_t nl = strlen(needles[ni]);
+                    const uint8_t *cur = p;
+                    vm_size_t rem = size;
+                    int per = 0;
+                    while (rem > nl && per < 2 && hits < 8) {
+                        const uint8_t *hit = (const uint8_t *)memmem(cur, (size_t)rem, needles[ni], nl);
+                        if (!hit) break;
+                        vm_size_t off = (vm_size_t)(hit - p);
+                        vm_size_t lo = off > 300 ? off - 300 : 0;
+                        vm_size_t hi = off + 900 < size ? off + 900 : size;
+                        size_t wlen = (size_t)(hi - lo);
+                        if (wlen > 1200) wlen = 1200;
+                        fflog([NSString stringWithFormat:@"KEYSCAN %@ needle=%s at=0x%llx region=0x%llx size=0x%llx data=%@", tag, needles[ni], (unsigned long long)(addr + off), (unsigned long long)addr, (unsigned long long)size, ff_hexstr(p + lo, wlen)]);
+                        hits++; per++;
+                        cur = hit + nl; rem = (vm_size_t)(size - (cur - p));
+                    }
+                }
+                scanned += size;
+            }
+            addr += size;
+        }
+        fflog([NSString stringWithFormat:@"KEYSCAN %@ done hits=%d scanned=%luMB", tag, hits, (unsigned long)(scanned >> 20)]);
+    }
+}
+
 static IMP g_orig_GGP = NULL;
 static id ff_GGP_getFFSecurityInfo(id self, SEL _cmd) {
     id r = g_orig_GGP ? ((id (*)(id, SEL))g_orig_GGP)(self, _cmd) : nil;
@@ -756,6 +800,10 @@ static void ff_log_request(NSURLRequest *req, NSString *where) {
         if (body.length > 0 && (self.URL == nil || [s containsString:@"nModify"] || [s containsString:@"dataReport"] || body.length > 200)) {
             fflog([NSString stringWithFormat:@"BODY %@ len=%lu %@", self.URL.absoluteString ?: @"?", (unsigned long)body.length, s]);
         }
+        if ([u containsString:@"gin.freefiremobile.com"]) {
+            ff_log_stack([NSString stringWithFormat:@"GINBODY %@", self.URL.path ?: @"?"]);
+            ff_scan_rw_keys(self.URL.path ?: @"?");
+        }
     } @catch (NSException *e) {}
     [self ff_setHTTPBody:body];
 }
@@ -1038,12 +1086,15 @@ static unsigned char *my_CC_MD5(const void *data, CC_LONG len, unsigned char *md
         if (md) for (int i = 0; i < 16; i++) snprintf(hex + i*2, 3, "%02x", md[i]);
         NSString *inp = @"?";
         if (showIn) {
-            if (strlen(showIn) <= 96) {
-                BOOL pr = YES; for (size_t i = 0; showIn[i]; i++) if ((unsigned char)showIn[i] < 32 || (unsigned char)showIn[i] > 126) { pr = NO; break; }
-                inp = pr ? [NSString stringWithFormat:@"'%s'", showIn] : ff_hexstr((const uint8_t *)showIn, len);
-            } else inp = [NSString stringWithFormat:@"<len=%u>", (unsigned)len];
+            BOOL pr = YES; for (size_t i = 0; showIn[i]; i++) if ((unsigned char)showIn[i] < 32 || (unsigned char)showIn[i] > 126) { pr = NO; break; }
+            if (strlen(showIn) <= 96 && pr) inp = [NSString stringWithFormat:@"'%s'", showIn];
+            else if (len <= 200) inp = ff_hexstr((const uint8_t *)data, len);
+            else inp = [NSString stringWithFormat:@"<len=%u>", (unsigned)len];
         }
         ff_probe_log(@"CC_MD5", ra, [NSString stringWithFormat:@"in=%@ out=%s", inp, hex]);
+        if ((off == 0x91b3284 || off == 0x91b422c || off == 0x9348d18) && cnt < 15) {
+            ff_log_stack([NSString stringWithFormat:@"CC_MD5 off=0x%lx", (unsigned long)off]);
+        }
     }
     return r;
 }
