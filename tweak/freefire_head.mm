@@ -404,7 +404,7 @@ static void ff_scan_rw_keys(NSString *tag) {
                 const uint8_t *p = (const uint8_t *)(uintptr_t)addr;
                 size_t probe = size < 65536 ? (size_t)size : 65536;
                 BOOL isMeta = memmem(p, probe, "Assembly-CSharp", 15) != NULL || memmem(p, probe, "global-metadata", 15) != NULL;
-                if (!isMeta || strstr(tag, "ALL")) {
+                if (!isMeta) {
                     for (int ni = 0; needles[ni]; ni++) {
                         const char *nd = needles[ni];
                         size_t nl = strlen(nd);
