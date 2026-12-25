@@ -1,4 +1,4 @@
-name: Build head tweak dylib
+﻿name: Build head tweak dylib
 
 on:
   workflow_dispatch:
@@ -12,8 +12,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
-
+    runs-on: macos-15-intel
     steps:
       - name: Checkout
         uses: actions/checkout@v4
