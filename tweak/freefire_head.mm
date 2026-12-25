@@ -540,6 +540,7 @@ static void ff_dump_objc_api(void) {
 }
 static void *ggp_dump_thread(void *) {
     sleep(14);
+    if (p_domain_get && p_thread_attach) { void *dd = p_domain_get(); if (dd) p_thread_attach(dd); }
     ff_dump_objc_api();
     {
         @autoreleasepool {
