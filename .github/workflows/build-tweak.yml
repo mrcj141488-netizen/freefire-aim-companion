@@ -1,4 +1,4 @@
-name: Build head tweak dylib
+﻿name: Build head tweak dylib
 
 on:
   workflow_dispatch:
@@ -45,8 +45,6 @@ jobs:
               -framework Security \
               -I tweak/dobby/include \
               tweak/freefire_head.mm \
-              tweak/fishhook.c \
-              tweak/dobby/build/iphoneos/$ARCH/libdobby.a \
               -o tweak/out/freefire_head_$ARCH.dylib
           done
 
@@ -70,3 +68,4 @@ jobs:
             tweak/out/freefire_head.dylib
             tweak/out/FreeFireHeadTweak.zip
           if-no-files-found: error
+

@@ -1,27 +1,14 @@
-// Free Fire iOS — увеличение хитбокса головы (CapsuleCollider bone_Head -> сфера до груди).
-// Data-only: находит CapsuleCollider компоненты и меняет radius/height.
-#import <Foundation/Foundation.h>
-#import <os/log.h>
+﻿#import <Foundation/Foundation.h>
 #import <objc/runtime.h>
-#import <objc/message.h>
-#include "fishhook.h"
 #include <dlfcn.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <CommonCrypto/CommonCryptor.h>
 #include <stdint.h>
 #include <string.h>
 #include <unistd.h>
 #include <pthread.h>
-#include <sys/mman.h>
 #include <dispatch/dispatch.h>
-#include <mach/mach.h>
 
 static const float kHeadRadius = 0.33f;
 static const float kHeadHeight = 0.66f;
-static const int kDiagMode = 0; // 0 = passive AES logging only; 1 = full intercept/block bypass
-static void fflog(NSString *s);
 
 static void *g_unity = nullptr;
 static void *(*p_domain_get)();
@@ -31,16 +18,11 @@ static void **(*p_domain_get_assemblies)(void *, size_t *);
 static void *(*p_assembly_get_image)(void *);
 static const char *(*p_image_get_name)(void *);
 static void *(*p_class_get_method_from_name)(void *, const char *, int);
-static const char *(*p_class_get_name)(void *);
 static void *(*p_class_get_type)(void *);
 static void *(*p_type_get_object)(void *);
 static int32_t (*p_array_length)(void *);
 static int32_t (*p_string_length)(void *);
 static uint16_t *(*p_string_chars)(void *);
-static void *(*p_class_get_methods)(void *, void **);
-static const char *(*p_method_get_name)(const void *);
-static int32_t (*p_method_get_param_count)(const void *);
-static void (*p_runtime_class_init)(void *);
 
 static void *g_objectCls = nullptr;
 static void *g_capsuleCls = nullptr;
@@ -65,20 +47,15 @@ static bool resolve_api(void) {
         p_assembly_get_image = (typeof(p_assembly_get_image))dlsym(g_unity, "il2cpp_assembly_get_image");
         p_image_get_name = (typeof(p_image_get_name))dlsym(g_unity, "il2cpp_image_get_name");
         p_class_get_method_from_name = (typeof(p_class_get_method_from_name))dlsym(g_unity, "il2cpp_class_get_method_from_name");
-        p_class_get_name = (typeof(p_class_get_name))dlsym(g_unity, "il2cpp_class_get_name");
         p_class_get_type = (typeof(p_class_get_type))dlsym(g_unity, "il2cpp_class_get_type");
         p_type_get_object = (typeof(p_type_get_object))dlsym(g_unity, "il2cpp_type_get_object");
         p_array_length = (typeof(p_array_length))dlsym(g_unity, "il2cpp_array_length");
         p_string_length = (typeof(p_string_length))dlsym(g_unity, "il2cpp_string_length");
         p_string_chars = (typeof(p_string_chars))dlsym(g_unity, "il2cpp_string_chars");
-        p_class_get_methods = (typeof(p_class_get_methods))dlsym(g_unity, "il2cpp_class_get_methods");
-        p_method_get_name = (typeof(p_method_get_name))dlsym(g_unity, "il2cpp_method_get_name");
-        p_method_get_param_count = (typeof(p_method_get_param_count))dlsym(g_unity, "il2cpp_method_get_param_count");
-        p_runtime_class_init = (typeof(p_runtime_class_init))dlsym(g_unity, "il2cpp_runtime_class_init");
     }
     return p_domain_get && p_thread_attach && p_class_from_name && p_domain_get_assemblies &&
            p_assembly_get_image && p_image_get_name && p_class_get_method_from_name &&
-           p_class_get_name && p_class_get_type && p_type_get_object && p_array_length &&
+           p_class_get_type && p_type_get_object && p_array_length &&
            p_string_length && p_string_chars;
 }
 
@@ -133,12 +110,10 @@ static bool is_head_name(void *strObj) {
         buf[n++] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : (char)c;
     }
     buf[n] = 0;
-    if (strstr(buf, "head")) return true;
-    return false;
+    return strstr(buf, "head") != nullptr;
 }
 
 static int g_pass = 0;
-
 static void apply_once(void) {
     g_pass++;
     if (!g_findM || !g_capsuleCls || !p_type_get_object || !g_getTransformM) return;
@@ -163,203 +138,7 @@ static void apply_once(void) {
             hits++;
         }
     }
-    if (hits > 0 || (g_pass % 15) == 0) {
-        NSLog(@"FFHB pass=%d capsules=%d hits=%d", g_pass, n, hits);
-    }
-}
-
-static void *g_rmtCls = nullptr;
-static void *g_orig_TF = nullptr;
-static void *g_orig_TB = nullptr;
-
-static NSString *ff_hexstr(const uint8_t *b, size_t n) {
-    static const char *hx = "0123456789abcdef";
-    char *tmp = (char *)malloc(n * 2 + 1);
-    if (!tmp) return @"?";
-    for (size_t i = 0; i < n; i++) { tmp[i * 2] = hx[b[i] >> 4]; tmp[i * 2 + 1] = hx[b[i] & 15]; }
-    tmp[n * 2] = 0;
-    NSString *s = [NSString stringWithUTF8String:tmp];
-    free(tmp);
-    return s;
-}
-
-static void ff_dump_bytes(NSString *tag, const uint8_t *p, int32_t cnt) {
-    if (!p || cnt <= 0) return;
-    if (cnt > 1800) cnt = 1800;
-    int32_t pos = 0;
-    while (pos < cnt) {
-        int32_t chunk = cnt - pos > 220 ? 220 : cnt - pos;
-        fflog([NSString stringWithFormat:@"%@[%d+%d/%d] %@", tag, pos, chunk, cnt, ff_hexstr(p + pos, (size_t)chunk)]);
-        pos += chunk;
-    }
-}
-
-static BOOL ff_probably_proto(const uint8_t *b, int32_t n) {
-    if (!b || n < 4) return NO;
-    int32_t p = 0, fields = 0;
-    while (p < n && fields < 600) {
-        uint64_t key = 0; int sh = 0;
-        while (p < n) {
-            uint8_t c = b[p++];
-            key |= (uint64_t)(c & 0x7f) << sh;
-            if (!(c & 0x80)) break;
-            sh += 7; if (sh > 63) return NO;
-        }
-        uint32_t fn = (uint32_t)(key >> 3), wt = (uint32_t)(key & 7);
-        if (fn == 0 || fn > 5000) return NO;
-        if (wt == 0) {
-            int s2 = 0;
-            while (p < n) { uint8_t c = b[p++]; if (!(c & 0x80)) break; if (++s2 > 9) return NO; }
-        } else if (wt == 1) { if (p + 8 > n) return NO; p += 8; }
-        else if (wt == 5) { if (p + 4 > n) return NO; p += 4; }
-        else if (wt == 2) {
-            uint64_t l = 0; int s3 = 0;
-            while (p < n) {
-                uint8_t c = b[p++];
-                l |= (uint64_t)(c & 0x7f) << s3;
-                if (!(c & 0x80)) break;
-                s3 += 7; if (s3 > 28) return NO;
-            }
-            if (l > (uint64_t)(n - p)) return NO;
-            p += (int32_t)l;
-        } else return NO;
-        fields++;
-    }
-    return (p == n && fields >= 1) ? YES : NO;
-}
-
-static void ff_sanitize_plain(uint8_t *p, int32_t n) {
-    if (kDiagMode != 1) return;
-    for (int32_t i = 2; i + 6 <= n; i++) {
-        if (p[i] == 0xd4 && p[i+1] == 0x03 && p[i+2] == 'G' && p[i+3] == 'G' && p[i+4] == 'R' && p[i+5] == 'E') {
-            uint8_t a = p[i-2], b = p[i-1];
-            if ((a == 0xe2 && b == 0x06) || (a == 0xb2 && b == 0x01)) {
-                p[i-2] = 0xd2; p[i-1] = 0x29; // field 666 (unknown) instead of field 108 / field 22
-                fflog([NSString stringWithFormat:@"SANITIZE GGRE tag@%d (%02x%02x) -> field666", i-2, a, b]);
-            }
-        }
-    }
-}
-
-static int g_tf_id = 0, g_tb_id = 0, g_tf_logs = 0, g_tb_logs = 0;
-
-static void *ff_hook_TF(void *self, void *inputBuffer, int32_t inputOffset, int32_t inputCount, void *method) {
-    int id = ++g_tf_id;
-    BOOL logIn = NO;
-    uint8_t *inPtr = nullptr; int32_t inLen = 0;
-    if (inputBuffer) {
-        int32_t alen = *(int32_t *)((uint8_t *)inputBuffer + 0x18);
-        if (inputOffset >= 0 && inputCount > 0 && inputOffset + inputCount <= alen) {
-            inPtr = (uint8_t *)inputBuffer + 0x20 + inputOffset; inLen = inputCount;
-        }
-    }
-    if (inLen >= 40 && inLen <= 1800) {
-        @autoreleasepool {
-            if (ff_probably_proto(inPtr, inLen)) {
-                ff_sanitize_plain(inPtr, inLen);
-                if (g_tf_logs < 220) { g_tf_logs++; logIn = YES; }
-            }
-        }
-    }
-    if (logIn) {
-        @autoreleasepool { ff_dump_bytes([NSString stringWithFormat:@"MGTF in#%d/%d", id, inLen], inPtr, inLen); }
-    }
-    typedef void *(*fn_t)(void *, void *, int32_t, int32_t, void *);
-    if (!g_orig_TF) return nullptr;
-    void *out = ((fn_t)g_orig_TF)(self, inputBuffer, inputOffset, inputCount, method);
-    if (out) {
-        int32_t olen = *(int32_t *)((uint8_t *)out + 0x18);
-        uint8_t *op = (uint8_t *)out + 0x20;
-        if (olen >= 40 && olen <= 1800 && g_tf_logs < 220) {
-            @autoreleasepool {
-                if (ff_probably_proto(op, olen)) {
-                    g_tf_logs++;
-                    ff_dump_bytes([NSString stringWithFormat:@"MGTF out#%d/%d", id, olen], op, olen);
-                }
-            }
-        }
-    }
-    return out;
-}
-
-static int32_t ff_hook_TB(void *self, void *inputBuffer, int32_t inputOffset, int32_t inputCount, void *outputBuffer, int32_t outputOffset, void *method) {
-    int id = ++g_tb_id;
-    uint8_t *inPtr = nullptr; int32_t inLen = 0;
-    if (inputBuffer) {
-        int32_t alen = *(int32_t *)((uint8_t *)inputBuffer + 0x18);
-        if (inputOffset >= 0 && inputCount > 0 && inputOffset + inputCount <= alen) {
-            inPtr = (uint8_t *)inputBuffer + 0x20 + inputOffset; inLen = inputCount;
-        }
-    }
-    if (inLen >= 40 && inLen <= 1800) {
-        @autoreleasepool {
-            if (ff_probably_proto(inPtr, inLen)) {
-                ff_sanitize_plain(inPtr, inLen);
-                if (g_tb_logs < 220) {
-                    g_tb_logs++;
-                    ff_dump_bytes([NSString stringWithFormat:@"MGTB in#%d/%d", id, inLen], inPtr, inLen);
-                }
-            }
-        }
-    }
-    typedef int32_t (*fn_t)(void *, void *, int32_t, int32_t, void *, int32_t, void *);
-    if (!g_orig_TB) return 0;
-    int32_t r = ((fn_t)g_orig_TB)(self, inputBuffer, inputOffset, inputCount, outputBuffer, outputOffset, method);
-    if (r >= 40 && outputBuffer && g_tb_logs < 220) {
-        int32_t oalen = *(int32_t *)((uint8_t *)outputBuffer + 0x18);
-        if (outputOffset >= 0 && outputOffset + r <= oalen) {
-            uint8_t *op = (uint8_t *)outputBuffer + 0x20 + outputOffset;
-            @autoreleasepool {
-                if (ff_probably_proto(op, r)) {
-                    g_tb_logs++;
-                    ff_dump_bytes([NSString stringWithFormat:@"MGTB out#%d/%d", id, r], op, r);
-                }
-            }
-        }
-    }
-    return r;
-}
-
-static size_t ff_patch_slot(void *cls, void *mi, void *hook, void **origOut, const char *name) {
-    if (!cls || !mi || !hook || !p_method_get_name) return 0;
-    void *mp = *(void **)mi;
-    void *vmp = *(void **)((uint8_t *)mi + 8);
-    size_t found = 0;
-    for (uintptr_t off = 0x100; off < 0x500; off += 8) {
-        void **w = (void **)((uint8_t *)cls + off);
-        if (w[1] == mi && (w[0] == mp || w[0] == vmp)) {
-            uintptr_t page = (uintptr_t)w & ~(uintptr_t)0x3fff;
-            int rc = mprotect((void *)page, 0x8000, PROT_READ | PROT_WRITE);
-            fflog([NSString stringWithFormat:@"MGHOOK patch %s off=0x%lx w0=%p w1=%p mprotect=%d", name, (unsigned long)off, w[0], w[1], rc]);
-            if (origOut) *origOut = w[0];
-            w[0] = hook;
-            __builtin___clear_cache((char *)w, (char *)w + 16);
-            found = off;
-        }
-    }
-    return found;
-}
-
-static void ff_install_crypto_hooks(void) {
-    g_rmtCls = find_class("mscorlib.dll", "System.Security.Cryptography", "RijndaelManagedTransform");
-    if (!g_rmtCls) g_rmtCls = find_class("mscorlib", "System.Security.Cryptography", "RijndaelManagedTransform");
-    fflog([NSString stringWithFormat:@"MGHOOK cls=%p", g_rmtCls]);
-    if (!g_rmtCls) return;
-    if (p_runtime_class_init) p_runtime_class_init(g_rmtCls);
-    if (!p_class_get_methods || !p_method_get_name || !p_method_get_param_count) return;
-    void *iter = nullptr, *m = nullptr;
-    void *miTF = nullptr, *miTB = nullptr;
-    while ((m = p_class_get_methods(g_rmtCls, &iter))) {
-        const char *nm = p_method_get_name(m);
-        if (!nm) continue;
-        int32_t pc = p_method_get_param_count(m);
-        if (!strcmp(nm, "TransformFinalBlock") && pc == 3) miTF = m;
-        if (!strcmp(nm, "TransformBlock") && pc == 5) miTB = m;
-    }
-    fflog([NSString stringWithFormat:@"MGHOOK miTF=%p miTB=%p", miTF, miTB]);
-    size_t a = ff_patch_slot(g_rmtCls, miTF, (void *)&ff_hook_TF, &g_orig_TF, "TransformFinalBlock");
-    size_t b = ff_patch_slot(g_rmtCls, miTB, (void *)&ff_hook_TB, &g_orig_TB, "TransformBlock");
-    fflog([NSString stringWithFormat:@"MGHOOK patched TF=%lu TB=%lu origTF=%p origTB=%p", (unsigned long)a, (unsigned long)b, g_orig_TF, g_orig_TB]);
+    if (hits > 0 || (g_pass % 15) == 0) NSLog(@"FFHB pass=%d capsules=%d hits=%d", g_pass, n, hits);
 }
 
 static void *init_thread(void *) {
@@ -367,15 +146,12 @@ static void *init_thread(void *) {
     while (!resolve_api()) usleep(200000);
     void *domain = p_domain_get();
     if (domain && p_thread_attach) p_thread_attach(domain);
-    ff_install_crypto_hooks();
-
     g_objectCls = find_class("UnityEngine.CoreModule.dll", "UnityEngine", "Object");
     if (!g_objectCls) g_objectCls = find_class("UnityEngine.dll", "UnityEngine", "Object");
     g_capsuleCls = find_class("UnityEngine.PhysicsModule.dll", "UnityEngine", "CapsuleCollider");
     if (!g_capsuleCls) g_capsuleCls = find_class("UnityEngine.dll", "UnityEngine", "CapsuleCollider");
     void *compCls = find_class("UnityEngine.CoreModule.dll", "UnityEngine", "Component");
     if (!compCls) compCls = find_class("UnityEngine.dll", "UnityEngine", "Component");
-
     g_getNameM = get_method(g_objectCls, "get_name", 0);
     g_getTransformM = get_method(compCls ? compCls : g_capsuleCls, "get_transform", 0);
     g_setRadiusM = get_method(g_capsuleCls, "set_radius", 1);
@@ -384,7 +160,6 @@ static void *init_thread(void *) {
     NSLog(@"FFHB init obj=%p capsule=%p name=%p tr=%p find=%p sr=%p sh=%p",
           g_objectCls, g_capsuleCls, g_getNameM, g_getTransformM, g_findM, g_setRadiusM, g_setHeightM);
     if (!g_getNameM || !g_getTransformM || !g_findM || !g_setRadiusM || !g_setHeightM) return nullptr;
-
     dispatch_async(dispatch_get_main_queue(), ^{
         __block void (^run)(void);
         run = ^{
@@ -396,474 +171,7 @@ static void *init_thread(void *) {
     return nullptr;
 }
 
-static void fflog(NSString *s) {
-    os_log(OS_LOG_DEFAULT, "FFPOST %{public}@", s);
-}
-
-static void ff_log_block(NSString *tag, id block) {
-    if (!block) { fflog([NSString stringWithFormat:@"BLOCK %@ nil", tag]); return; }
-    @try {
-        uintptr_t *w = (uintptr_t *)(__bridge void *)block;
-        uintptr_t isa = w[0], invoke = w[2];
-        Dl_info di;
-        NSString *loc = @"?";
-        if (dladdr((void *)invoke, &di) && di.dli_fname) {
-            NSString *path = [NSString stringWithUTF8String:di.dli_fname];
-            loc = [NSString stringWithFormat:@"%@+0x%lx", path.lastPathComponent, (unsigned long)(invoke - (uintptr_t)di.dli_fbase)];
-        }
-        fflog([NSString stringWithFormat:@"BLOCK %@ isa=0x%lx invoke=0x%lx %@", tag, (unsigned long)isa, (unsigned long)invoke, loc]);
-    } @catch (NSException *e) {}
-}
-
-static void ff_log_stack(NSString *tag) {
-    @try {
-        NSArray<NSNumber *> *addrs = [NSThread callStackReturnAddresses];
-        NSMutableArray<NSString *> *parts = [NSMutableArray array];
-        NSUInteger lim = addrs.count < 20 ? addrs.count : 20;
-        for (NSUInteger i = 0; i < lim; i++) {
-            void *a = (void *)(uintptr_t)addrs[i].unsignedLongLongValue;
-            Dl_info di;
-            if (dladdr(a, &di) && di.dli_fname) {
-                NSString *path = [NSString stringWithUTF8String:di.dli_fname];
-                NSString *name = path.lastPathComponent;
-                uintptr_t off = (uintptr_t)a - (uintptr_t)di.dli_fbase;
-                [parts addObject:[NSString stringWithFormat:@"%@+0x%lx", name, (unsigned long)off]];
-            }
-        }
-        fflog([NSString stringWithFormat:@"STACK %@: %@", tag, [parts componentsJoinedByString:@" <- "]]);
-    } @catch (NSException *e) {}
-}
-
-static int (*orig_connect)(int, const struct sockaddr *, socklen_t) = NULL;
-static int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
-    if (addr && addr->sa_family == AF_INET) {
-        const struct sockaddr_in *sin = (const struct sockaddr_in *)addr;
-        uint32_t iph = ntohl(sin->sin_addr.s_addr);
-        uint16_t port = ntohs(sin->sin_port);
-        void *ra = __builtin_return_address(0);
-        Dl_info di;
-        const char *img = "?";
-        const char *base = "?";
-        uintptr_t off = 0;
-        if (ra && dladdr(ra, &di) && di.dli_fbase) {
-            img = di.dli_fname ? di.dli_fname : "?";
-            const char *sl = strrchr(img, '/');
-            base = sl ? sl + 1 : img;
-            off = (uintptr_t)ra - (uintptr_t)di.dli_fbase;
-        }
-        BOOL fromFG = (strstr(img, "UnityFramework") != NULL) && (off >= 0x923c07c && off <= 0x923c200);
-        char buf[64];
-        inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf));
-        if (fromFG) {
-            fflog([NSString stringWithFormat:@"BLOCKED FGconnect %s:%d via %@+0x%lx", buf, port, [NSString stringWithUTF8String:base], (unsigned long)off]);
-            return -1;
-        }
-        if ((iph >> 16) == 0xCA51 && port == 443) {
-            static uint32_t seen[32];
-            static int nseen = 0;
-            BOOL dup = NO;
-            for (int i = 0; i < nseen; i++) if (seen[i] == iph) dup = YES;
-            if (!dup && nseen < 32) { seen[nseen++] = iph; fflog([NSString stringWithFormat:@"CONN allow %s:%d via %@+0x%lx", buf, port, [NSString stringWithUTF8String:base], (unsigned long)off]); }
-        }
-    }
-    if (!orig_connect) orig_connect = (typeof(orig_connect))dlsym(RTLD_DEFAULT, "connect");
-    return orig_connect ? orig_connect(sockfd, addr, addrlen) : -1;
-}
-
-static CCCryptorStatus (*orig_CCCrypt)(CCOperation, CCAlgorithm, CCOptions, const void *, size_t, const void *, const void *, size_t, void *, size_t, size_t *) = NULL;
-static CCCryptorStatus my_CCCrypt(CCOperation op, CCAlgorithm alg, CCOptions options, const void *key, size_t keyLength, const void *iv, const void *dataIn, size_t dataInLength, void *dataOut, size_t dataOutAvailable, size_t *dataOutMoved) {
-    static int logged = 0;
-    if (logged < 80 && (op == kCCEncrypt || op == kCCDecrypt) && key && keyLength >= 16 && dataIn && dataInLength >= 16) {
-        static const uint8_t afkey[16] = {0x4f,0xb5,0x33,0xb1,0x36,0xef,0x44,0x78,0x0f,0xb3,0x74,0x72,0x16,0x24,0xba,0x58};
-        if (memcmp(key, afkey, 16) != 0) {
-            logged++;
-            char khex[40] = {0}, ihex[40] = {0}, phex[97] = {0};
-            for (size_t i = 0; i < keyLength && i < 16; i++) snprintf(khex + i * 2, 3, "%02x", ((const uint8_t *)key)[i]);
-            if (iv) for (int i = 0; i < 16; i++) snprintf(ihex + i * 2, 3, "%02x", ((const uint8_t *)iv)[i]);
-            size_t plen = dataInLength < 48 ? dataInLength : 48;
-            for (size_t i = 0; i < plen; i++) snprintf(phex + i * 2, 3, "%02x", ((const uint8_t *)dataIn)[i]);
-            fflog([NSString stringWithFormat:@"CCCrypt op=%d alg=%u opt=%u klen=%zu key=%s iv=%s inlen=%zu head=%s", (int)op, (unsigned)alg, (unsigned)options, keyLength, khex, ihex, dataInLength, phex]);
-        }
-    }
-    if (!orig_CCCrypt) orig_CCCrypt = (typeof(orig_CCCrypt))dlsym(RTLD_DEFAULT, "CCCrypt");
-    if (!orig_CCCrypt) return kCCParamError;
-    return orig_CCCrypt(op, alg, options, key, keyLength, iv, dataIn, dataInLength, dataOut, dataOutAvailable, dataOutMoved);
-}
-
-static NSString *ff_hex(const uint8_t *b, size_t n) {
-    static const char *hx = "0123456789abcdef";
-    char *tmp = (char *)malloc(n * 2 + 1);
-    if (!tmp) return @"?";
-    for (size_t i = 0; i < n; i++) { tmp[i * 2] = hx[b[i] >> 4]; tmp[i * 2 + 1] = hx[b[i] & 15]; }
-    tmp[n * 2] = 0;
-    NSString *s = [NSString stringWithUTF8String:tmp];
-    free(tmp);
-    return s;
-}
-
-static int g_scan_count = 0;
-static void ff_heap_scan(NSString *tag) {
-    if (g_scan_count >= 30) return;
-    g_scan_count++;
-    vm_address_t addr = 0;
-    vm_size_t scanned = 0;
-    int found = 0;
-    while (found < 4 && scanned < (vm_size_t)2600 * 1024 * 1024) {
-        vm_size_t size = 0;
-        vm_region_basic_info_data_64_t info;
-        mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
-        mach_port_t object_name = MACH_PORT_NULL;
-        kern_return_t kr = vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &object_name);
-        if (kr != KERN_SUCCESS || size == 0) break;
-        if ((info.protection & VM_PROT_READ) && size > 0x1000 && size < (vm_size_t)600 * 1024 * 1024) {
-            const uint8_t *p = (const uint8_t *)(uintptr_t)addr;
-            vm_size_t pos = 0;
-            while (pos + 16 < size && found < 4) {
-                const uint8_t *hit = (const uint8_t *)memmem(p + pos, (size_t)(size - pos), "free fire", 9);
-                if (!hit) break;
-                vm_size_t off = (vm_size_t)(hit - p);
-                vm_size_t wlo = off > 700 ? off - 700 : 0;
-                vm_size_t whi = off + 900 < size ? off + 900 : size;
-                size_t wlen = (size_t)(whi - wlo);
-                const uint8_t *w = p + wlo;
-                if (memmem(w, wlen, "Handheld", 8) || memmem(w, wlen, "WIFI", 4) || memmem(w, wlen, "WLAN", 4)) {
-                    found++;
-                    fflog([NSString stringWithFormat:@"SCAN %@ hit%d off=%lu len=%zu data=%@", tag, found, (unsigned long)(addr + off), wlen, ff_hex(w, wlen < 1400 ? wlen : 1400)]);
-                }
-                pos = off + 1;
-            }
-            scanned += size;
-        }
-        addr += size;
-    }
-    fflog([NSString stringWithFormat:@"SCAN %@ done found=%d scanned=%luMB regions_addr=0x%llx", tag, found, (unsigned long)(scanned >> 20), (unsigned long long)addr]);
-}
-
-static CCCryptorStatus (*orig_Create)(CCOperation, CCAlgorithm, CCOptions, const void *, size_t, const void *, CCCryptorRef *) = NULL;
-static CCCryptorStatus my_Create(CCOperation op, CCAlgorithm alg, CCOptions options, const void *key, size_t keyLength, const void *iv, CCCryptorRef *ref) {
-    static int cnt = 0;
-    if (cnt < 30) {
-        cnt++;
-        char khex[40] = {0}, ihex[40] = {0};
-        if (key) for (size_t i = 0; i < keyLength && i < 16; i++) snprintf(khex + i * 2, 3, "%02x", ((const uint8_t *)key)[i]);
-        if (iv) for (int i = 0; i < 16; i++) snprintf(ihex + i * 2, 3, "%02x", ((const uint8_t *)iv)[i]);
-        fflog([NSString stringWithFormat:@"CRYPTORCREATE op=%d alg=%u opt=%u key=%s iv=%s", (int)op, (unsigned)alg, (unsigned)options, khex, ihex]);
-    }
-    if (!orig_Create) orig_Create = (typeof(orig_Create))dlsym(RTLD_DEFAULT, "CCCryptorCreate");
-    if (!orig_Create) return kCCParamError;
-    return orig_Create(op, alg, options, key, keyLength, iv, ref);
-}
-static CCCryptorStatus (*orig_CreateMode)(CCOperation, CCMode, CCAlgorithm, CCPadding, const void *, const void *, size_t, const void *, size_t, int, CCModeOptions, CCCryptorRef *) = NULL;
-static CCCryptorStatus my_CreateMode(CCOperation op, CCMode mode, CCAlgorithm alg, CCPadding padding, const void *iv, const void *key, size_t keyLength, const void *tweak, size_t tweakLength, int numRounds, CCModeOptions options, CCCryptorRef *ref) {
-    static int cnt = 0;
-    if (cnt < 30) {
-        cnt++;
-        char khex[40] = {0}, ihex[40] = {0};
-        if (key) for (size_t i = 0; i < keyLength && i < 16; i++) snprintf(khex + i * 2, 3, "%02x", ((const uint8_t *)key)[i]);
-        if (iv) for (int i = 0; i < 16; i++) snprintf(ihex + i * 2, 3, "%02x", ((const uint8_t *)iv)[i]);
-        fflog([NSString stringWithFormat:@"CRYPTORMODE op=%d mode=%u alg=%u pad=%u key=%s iv=%s", (int)op, (unsigned)mode, (unsigned)alg, (unsigned)padding, khex, ihex]);
-    }
-    if (!orig_CreateMode) orig_CreateMode = (typeof(orig_CreateMode))dlsym(RTLD_DEFAULT, "CCCryptorCreateWithMode");
-    if (!orig_CreateMode) return kCCParamError;
-    return orig_CreateMode(op, mode, alg, padding, iv, key, keyLength, tweak, tweakLength, numRounds, options, ref);
-}
-static CCCryptorStatus (*orig_Update)(CCCryptorRef, const void *, size_t, void *, size_t, size_t *) = NULL;
-static CCCryptorStatus my_Update(CCCryptorRef ref, const void *dataIn, size_t dataInLength, void *dataOut, size_t dataOutAvailable, size_t *dataOutMoved) {
-    static int cnt = 0;
-    if (cnt < 60 && dataInLength >= 300) {
-        cnt++;
-        fflog([NSString stringWithFormat:@"CRYPTORUPDATE ref=%p inlen=%zu", ref, dataInLength]);
-    }
-    if (!orig_Update) orig_Update = (typeof(orig_Update))dlsym(RTLD_DEFAULT, "CCCryptorUpdate");
-    if (!orig_Update) return kCCParamError;
-    return orig_Update(ref, dataIn, dataInLength, dataOut, dataOutAvailable, dataOutMoved);
-}
-
-static BOOL ff_should_fake(NSURLRequest *req) {
-    if (kDiagMode != 1) return NO;
-    NSURL *u = req.URL;
-    NSString *host = u.host.lowercaseString;
-    NSString *path = u.path ?: @"";
-    if ([host isEqualToString:@"clientbp.ppmainecoonghj.com"] && [path containsString:@"CheckHackBehavior"]) return YES;
-    if ([host isEqualToString:@"gin.freefiremobile.com"]) return YES;
-    return NO;
-}
-
-@interface FFFakeTask : NSURLSessionDataTask
-@end
-@implementation FFFakeTask
-- (NSURLSession *)ff_session { return objc_getAssociatedObject(self, "ff_session"); }
-- (NSURLRequest *)ff_request { return objc_getAssociatedObject(self, "ff_request"); }
-- (NSURLRequest *)originalRequest { return [self ff_request]; }
-- (NSURLRequest *)currentRequest { return [self ff_request]; }
-- (NSURLSessionTaskState)state { return NSURLSessionTaskStateCompleted; }
-- (NSUInteger)taskIdentifier { return 424242; }
-- (NSError *)error { return nil; }
-- (NSURLResponse *)response { return nil; }
-- (NSUInteger)countOfBytesReceived { return 0; }
-- (NSUInteger)countOfBytesExpectedToReceive { return 0; }
-- (void)suspend {}
-- (void)cancel {}
-- (void)ff_setCompletion:(void (^)(NSData *, NSURLResponse *, NSError *))completion {
-    if (completion && ![self ff_isFakeMarked]) {
-        objc_setAssociatedObject(self, "ff_completion", [completion copy], OBJC_ASSOCIATION_COPY_NONATOMIC);
-        objc_setAssociatedObject(self, "ff_fake_mark", @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-}
-- (void)ff_setCompletionForce:(void (^)(NSData *, NSURLResponse *, NSError *))completion {
-    if (completion) objc_setAssociatedObject(self, "ff_completion", [completion copy], OBJC_ASSOCIATION_COPY_NONATOMIC);
-}
-- (BOOL)ff_isFakeMarked { return objc_getAssociatedObject(self, "ff_fake_mark") != nil; }
-- (void)ff_setRawCompletion:(void (^)(NSData *, NSURLResponse *, NSError *))completion {
-    objc_setAssociatedObject(self, "ff_completion", completion, OBJC_ASSOCIATION_COPY_NONATOMIC);
-}
-- (void)resume {
-    NSURLSession *session = [self ff_session];
-    NSURLRequest *req = [self ff_request];
-    if (!session || !req) return;
-    FFFakeTask *strongSelf = self;
-    void (^work)(void) = ^{
-        NSHTTPURLResponse *resp = [[NSHTTPURLResponse alloc] initWithURL:req.URL statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{@"Content-Length": @"0", @"Content-Type": @"application/octet-stream"}];
-        objc_setAssociatedObject(strongSelf, "ff_response", resp, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        void (^completion)(NSData *, NSURLResponse *, NSError *) = objc_getAssociatedObject(strongSelf, "ff_completion");
-        if (completion) {
-            fflog([NSString stringWithFormat:@"FAKE completionHandler %@", req.URL.absoluteString]);
-            completion([NSData data], resp, nil);
-            return;
-        }
-        id delegate = session.delegate;
-        fflog([NSString stringWithFormat:@"FAKE complete %@ delegate=%@", req.URL.absoluteString, delegate ? NSStringFromClass([delegate class]) : @"nil"]);
-        SEL selResp = @selector(URLSession:dataTask:didReceiveResponse:completionHandler:);
-        SEL selData = @selector(URLSession:dataTask:didReceiveData:);
-        SEL selDone = @selector(URLSession:task:didCompleteWithError:);
-        void (^finish)(void) = ^{
-            if (delegate && [delegate respondsToSelector:selData]) {
-                typedef void (*fn_t)(id, SEL, NSURLSession *, NSURLSessionDataTask *, NSData *);
-                ((fn_t)objc_msgSend)(delegate, selData, session, strongSelf, [NSData data]);
-            }
-            if (delegate && [delegate respondsToSelector:selDone]) {
-                typedef void (*fn_t)(id, SEL, NSURLSession *, NSURLSessionTask *, NSError *);
-                ((fn_t)objc_msgSend)(delegate, selDone, session, strongSelf, nil);
-            }
-        };
-        if (delegate && [delegate respondsToSelector:selResp]) {
-            void (^cb)(NSURLSessionResponseDisposition) = ^(NSURLSessionResponseDisposition disp) { finish(); };
-            typedef void (*fn_t)(id, SEL, NSURLSession *, NSURLSessionDataTask *, NSURLResponse *, void (^)(NSURLSessionResponseDisposition));
-            ((fn_t)objc_msgSend)(delegate, selResp, session, strongSelf, resp, cb);
-        } else {
-            finish();
-        }
-    };
-    if (session.delegateQueue) [session.delegateQueue addOperationWithBlock:work];
-    else dispatch_async(dispatch_get_main_queue(), work);
-}
-- (NSURLResponse *)ff_response { return objc_getAssociatedObject(self, "ff_response"); }
-@end
-
-static NSURLSessionDataTask *ff_make_fake_task(NSURLSession *session, NSURLRequest *request) {
-    FFFakeTask *t = (FFFakeTask *)class_createInstance([FFFakeTask class], 0);
-    objc_setAssociatedObject(t, "ff_session", session, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(t, "ff_request", request, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    return t;
-}
-
-static NSString *ff_preview_data(NSData *data) {
-    if (!data) return @"nil";
-    NSUInteger n = data.length;
-    if (n == 0) return @"<empty>";
-    NSUInteger lim = n < 1200 ? n : 1200;
-    const uint8_t *b = (const uint8_t *)data.bytes;
-    BOOL text = YES;
-    for (NSUInteger i = 0; i < lim; i++) {
-        uint8_t c = b[i];
-        if (c != 9 && c != 10 && c != 13 && (c < 32 || c > 126)) { text = NO; break; }
-    }
-    if (text) {
-        NSString *s = [[NSString alloc] initWithBytes:b length:lim encoding:NSUTF8StringEncoding];
-        return s ?: @"?";
-    }
-    NSMutableString *hex = [NSMutableString string];
-    for (NSUInteger i = 0; i < lim && i < 200; i++) [hex appendFormat:@"%02x", b[i]];
-    return hex;
-}
-
-static void ff_log_request(NSURLRequest *req, NSString *where) {
-    @try {
-        NSString *url = req.URL.absoluteString ?: @"?";
-        NSData *body = req.HTTPBody;
-        fflog([NSString stringWithFormat:@"REQ(%@) %@ %@ len=%lu body=%@", where, req.HTTPMethod ?: @"?", url, (unsigned long)body.length, ff_preview_data(body)]);
-    } @catch (NSException *e) {}
-}
-
-@implementation NSJSONSerialization (FFLog)
-+ (NSData *)ff_dataWithJSONObject:(id)obj options:(NSJSONWritingOptions)opt error:(NSError **)err {
-    @try {
-        NSString *desc = [obj description];
-        if ([desc containsString:@"nModify"] || [desc containsString:@"nResign"] || [desc containsString:@"nRepack"] || [desc containsString:@"thSigMatch"] || [desc containsString:@"nRoot"] || [desc containsString:@"defense"]) {
-            fflog([NSString stringWithFormat:@"JSONOUT %@", desc.length > 1500 ? [desc substringToIndex:1500] : desc]);
-        }
-    } @catch (NSException *e) {}
-    return [self ff_dataWithJSONObject:obj options:opt error:err];
-}
-@end
-
-@implementation NSMutableURLRequest (FFLog)
-- (void)ff_setHTTPBody:(NSData *)body {
-    @try {
-        NSString *s = ff_preview_data(body);
-        NSString *u = self.URL.absoluteString ?: @"";
-        if (body.length > 0 && (self.URL == nil || [s containsString:@"nModify"] || [s containsString:@"dataReport"] || body.length > 200)) {
-            fflog([NSString stringWithFormat:@"BODY %@ len=%lu %@", self.URL.absoluteString ?: @"?", (unsigned long)body.length, s]);
-        }
-    } @catch (NSException *e) {}
-    [self ff_setHTTPBody:body];
-}
-@end
-
-@implementation NSURLSession (FFLog)
-- (NSURLSessionDataTask *)ff_dataTaskWithRequest:(NSURLRequest *)request completionHandler:(void (^)(NSData *, NSURLResponse *, NSError *))completionHandler {
-    if (ff_should_fake(request)) {
-        fflog([NSString stringWithFormat:@"INTERCEPT(completion) %@", request.URL.absoluteString]);
-        FFFakeTask *t = (FFFakeTask *)ff_make_fake_task(self, request);
-        objc_setAssociatedObject(t, "ff_completion", [completionHandler copy], OBJC_ASSOCIATION_COPY_NONATOMIC);
-        return t;
-    }
-    ff_log_request(request, @"dataTask");
-    return [self ff_dataTaskWithRequest:request completionHandler:completionHandler];
-}
-- (NSURLSessionDataTask *)ff_dataTaskWithRequest:(NSURLRequest *)request {
-    if (ff_should_fake(request)) {
-        fflog([NSString stringWithFormat:@"INTERCEPT %@", request.URL.absoluteString]);
-        return ff_make_fake_task(self, request);
-    }
-    ff_log_request(request, @"dataTask1");
-    return [self ff_dataTaskWithRequest:request];
-}
-- (NSURLSessionUploadTask *)ff_uploadTaskWithRequest:(NSURLRequest *)request fromData:(NSData *)bodyData completionHandler:(void (^)(NSData *, NSURLResponse *, NSError *))completionHandler {
-    fflog([NSString stringWithFormat:@"UPLOAD %@ len=%lu body=%@", request.URL.absoluteString ?: @"?", (unsigned long)bodyData.length, ff_preview_data(bodyData)]);
-    return [self ff_uploadTaskWithRequest:request fromData:bodyData completionHandler:completionHandler];
-}
-- (NSURLSessionUploadTask *)ff_uploadTaskWithRequest:(NSURLRequest *)request fromData:(NSData *)bodyData {
-    fflog([NSString stringWithFormat:@"UPLOAD1 %@ len=%lu body=%@", request.URL.absoluteString ?: @"?", (unsigned long)bodyData.length, ff_preview_data(bodyData)]);
-    return [self ff_uploadTaskWithRequest:request fromData:bodyData];
-}
-@end
-
-@interface DCAppAttestService : NSObject
-- (void)attestKey:(NSString *)keyID clientDataHash:(NSData *)hash completionHandler:(void (^)(NSData *attestationObject, NSError *error))completionHandler;
-- (void)generateAssertion:(NSString *)keyID clientDataHash:(NSData *)hash completionHandler:(void (^)(NSData *assertionObject, NSError *error))completionHandler;
-- (void)generateKeyWithCompletionHandler:(void (^)(NSString *keyID, NSError *error))completionHandler;
-- (BOOL)isSupported;
-@end
-@interface DCAppAttestService (FFLog)
-- (void)ff_attestKey:(NSString *)keyID clientDataHash:(NSData *)hash completionHandler:(void (^)(NSData *attestationObject, NSError *error))completionHandler;
-- (void)ff_generateAssertion:(NSString *)keyID clientDataHash:(NSData *)hash completionHandler:(void (^)(NSData *assertionObject, NSError *error))completionHandler;
-- (void)ff_generateKeyWithCompletionHandler:(void (^)(NSString *keyID, NSError *error))completionHandler;
-@end
-@implementation DCAppAttestService (FFLog)
-- (void)ff_attestKey:(NSString *)keyID clientDataHash:(NSData *)hash completionHandler:(void (^)(NSData *attestationObject, NSError *error))completionHandler {
-    ff_log_stack([NSString stringWithFormat:@"attestKey key=%@", keyID]);
-    [self ff_attestKey:keyID clientDataHash:hash completionHandler:^(NSData *att, NSError *err) {
-        fflog([NSString stringWithFormat:@"ATTEST result len=%lu err=%@", (unsigned long)att.length, err]);
-        ff_log_block(@"attestKeyCB", completionHandler);
-        fflog(@"ATTEST callback DROPPED (blocking FairGuard continuation)");
-        // completionHandler(att, err);
-    }];
-}
-- (void)ff_generateAssertion:(NSString *)keyID clientDataHash:(NSData *)hash completionHandler:(void (^)(NSData *assertionObject, NSError *error))completionHandler {
-    ff_log_stack([NSString stringWithFormat:@"generateAssertion key=%@", keyID]);
-    [self ff_generateAssertion:keyID clientDataHash:hash completionHandler:^(NSData *att, NSError *err) {
-        fflog([NSString stringWithFormat:@"ASSERTION result len=%lu err=%@", (unsigned long)att.length, err]);
-        ff_log_block(@"assertionCB", completionHandler);
-        ff_log_stack(@"generateAssertion completion");
-        if (completionHandler) completionHandler(att, err);
-    }];
-}
-- (void)ff_generateKeyWithCompletionHandler:(void (^)(NSString *keyID, NSError *error))completionHandler {
-    ff_log_stack(@"generateKey");
-    [self ff_generateKeyWithCompletionHandler:^(NSString *keyID, NSError *err) {
-        fflog([NSString stringWithFormat:@"GENKEY key=%@ err=%@", keyID, err]);
-        ff_log_block(@"genKeyCB", completionHandler);
-        if (completionHandler) completionHandler(keyID, err);
-    }];
-}
-@end
-@implementation NSURLConnection (FFLog)
-+ (NSURLConnection *)ff_connectionWithRequest:(NSURLRequest *)request delegate:(id)delegate {
-    ff_log_request(request, @"NSURLConn");
-    return [self ff_connectionWithRequest:request delegate:delegate];
-}
-- (instancetype)ff_initWithRequest:(NSURLRequest *)request delegate:(id)delegate {
-    ff_log_request(request, @"NSURLConnInit");
-    return [self ff_initWithRequest:request delegate:delegate];
-}
-- (instancetype)ff_initWithRequest:(NSURLRequest *)request delegate:(id)delegate startImmediately:(BOOL)startImmediately {
-    ff_log_request(request, @"NSURLConnInitStart");
-    return [self ff_initWithRequest:request delegate:delegate startImmediately:startImmediately];
-}
-+ (void)ff_sendAsynchronousRequest:(NSURLRequest *)request queue:(NSOperationQueue *)queue completionHandler:(void (^)(NSURLResponse *, NSData *, NSError *))handler {
-    ff_log_request(request, @"NSURLConnAsync");
-    [self ff_sendAsynchronousRequest:request queue:queue completionHandler:^(NSURLResponse *resp, NSData *data, NSError *err) {
-        fflog([NSString stringWithFormat:@"NSURLCONN RESP %@ status=%ld len=%lu err=%@", request.URL.absoluteString, (long)((NSHTTPURLResponse *)resp).statusCode, (unsigned long)data.length, err]);
-        if (handler) handler(resp, data, err);
-    }];
-}
-+ (NSData *)ff_sendSynchronousRequest:(NSURLRequest *)request returningResponse:(NSURLResponse *__autoreleasing *)response error:(NSError *__autoreleasing *)error {
-    ff_log_request(request, @"NSURLConnSync");
-    NSData *d = [self ff_sendSynchronousRequest:request returningResponse:response error:error];
-    fflog([NSString stringWithFormat:@"NSURLCONN SYNC RESP %@ len=%lu", request.URL.absoluteString, (unsigned long)d.length]);
-    return d;
-}
-@end
-
-static void ff_swizzle(Class cls, SEL orig, SEL repl, BOOL classMethod) {
-    if (!cls) return;
-    Class target = classMethod ? object_getClass(cls) : cls;
-    Method m1 = class_getInstanceMethod(target, orig);
-    Method m2 = class_getInstanceMethod(target, repl);
-    if (m1 && m2) method_exchangeImplementations(m1, m2);
-}
-
-static void setup_swizzles(void) {
-    @try {
-        if (kDiagMode != 1) {
-            fflog(@"passive diag mode: swizzles/fishhook disabled");
-            return;
-        }
-        struct rebinding rb[] = {
-            {"connect", (void *)my_connect, (void **)&orig_connect},
-            {"CCCrypt", (void *)my_CCCrypt, (void **)&orig_CCCrypt},
-        };
-        int brc = rebind_symbols(rb, 2);
-        fflog([NSString stringWithFormat:@"fishhook rc=%d", brc]);
-        Class js = [NSJSONSerialization class];
-        ff_swizzle(js, @selector(dataWithJSONObject:options:error:), @selector(ff_dataWithJSONObject:options:error:), YES);
-        ff_swizzle([NSMutableURLRequest class], @selector(setHTTPBody:), @selector(ff_setHTTPBody:), NO);
-        Class us = [NSURLSession class];
-        ff_swizzle(us, @selector(dataTaskWithRequest:completionHandler:), @selector(ff_dataTaskWithRequest:completionHandler:), NO);
-        ff_swizzle(us, @selector(dataTaskWithRequest:), @selector(ff_dataTaskWithRequest:), NO);
-        ff_swizzle(us, @selector(uploadTaskWithRequest:fromData:completionHandler:), @selector(ff_uploadTaskWithRequest:fromData:completionHandler:), NO);
-        ff_swizzle(us, @selector(uploadTaskWithRequest:fromData:), @selector(ff_uploadTaskWithRequest:fromData:), NO);
-        Class nc = [NSURLConnection class];
-        ff_swizzle(nc, @selector(connectionWithRequest:delegate:), @selector(ff_connectionWithRequest:delegate:), YES);
-        ff_swizzle(nc, @selector(initWithRequest:delegate:), @selector(ff_initWithRequest:delegate:), NO);
-        ff_swizzle(nc, @selector(initWithRequest:delegate:startImmediately:), @selector(ff_initWithRequest:delegate:startImmediately:), NO);
-        ff_swizzle(nc, @selector(sendAsynchronousRequest:queue:completionHandler:), @selector(ff_sendAsynchronousRequest:queue:completionHandler:), YES);
-        ff_swizzle(nc, @selector(sendSynchronousRequest:returningResponse:error:), @selector(ff_sendSynchronousRequest:returningResponse:error:), YES);
-        Class dc = objc_getClass("DCAppAttestService");
-        if (dc) {
-            ff_swizzle(dc, sel_registerName("attestKey:clientDataHash:completionHandler:"), sel_registerName("ff_attestKey:clientDataHash:completionHandler:"), NO);
-            ff_swizzle(dc, sel_registerName("generateAssertion:clientDataHash:completionHandler:"), sel_registerName("ff_generateAssertion:clientDataHash:completionHandler:"), NO);
-            ff_swizzle(dc, sel_registerName("generateKeyWithCompletionHandler:"), sel_registerName("ff_generateKeyWithCompletionHandler:"), NO);
-        }
-        fflog(@"swizzles installed");
-    } @catch (NSException *e) {
-        fflog([NSString stringWithFormat:@"swizzle err %@", e]);
-    }
-}
-
 __attribute__((constructor)) static void setup(void) {
-    setup_swizzles();
     pthread_t th;
     pthread_create(&th, nullptr, init_thread, nullptr);
     pthread_detach(th);
