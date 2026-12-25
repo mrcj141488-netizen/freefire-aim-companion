@@ -29,6 +29,7 @@ static const float kHeadRadius = 0.33f;
 static const float kHeadHeight = 0.66f;
 static const int kDiagMode = 1; // 0 = passive AES logging only; 1 = full intercept/block bypass
 static void fflog(NSString *s);
+static void my_NSLog(NSString *fmt, ...);
 
 static void *g_unity = nullptr;
 static void *(*p_domain_get)();
