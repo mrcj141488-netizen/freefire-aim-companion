@@ -546,7 +546,7 @@ static void *ggp_dump_thread(void *) {
             Dl_info di; uintptr_t ub = 0;
             if (p_class_from_name && dladdr((void *)p_class_from_name, &di) && di.dli_fbase) ub = (uintptr_t)di.dli_fbase;
             if (ub) {
-                uint64_t (*disp)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t) = (void *)(ub + 0x950e150);
+                uint64_t (*disp)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t) = (uint64_t (*)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t))(ub + 0x950e150);
                 static const uint64_t cmds[] = {0x69, 0x64, 0x65, 0x66, 0x6a, 0x6b, 0x6c, 0x6d, 0x6e, 0x6f, 0x70};
                 for (unsigned i = 0; i < sizeof(cmds)/sizeof(cmds[0]); i++) {
                     uint64_t r = disp(cmds[i], 0, 0, 0, 0, 0, 0, 0);
