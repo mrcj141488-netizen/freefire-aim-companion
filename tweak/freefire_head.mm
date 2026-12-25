@@ -738,7 +738,7 @@ static time_t g_t0 = 0;
 static int ff_uptime(void) { return g_t0 ? (int)(time(NULL) - g_t0) : 0; }
 static const char *g_needles[] = {"\"thSigMatch\"","\"nRoot\"","\"nRepack\"","\"nResign\"","\"nModify\"","\"nSimu\"","\"nDebug\"","\"nAccel\"","\"defense\"","\"fg_ver\"","\"packName\"","\"roleAccount\"","\"rtIosPv\"","\"hideReport\"","\"ut_flag\"","\"ggp_url\"","\"jb\"",NULL};
 static const uint8_t g_hexpat[3][4] = {{0xd3,0xf9,0x48,0xa2},{0xdb,0x34,0x92,0x3e},{0xc5,0x6f,0xb7,0x3a}};
-static void ff_scan_window(NSString *kind, const char *detail, const uint8_t *p, size_t size, size_t off, uintptr_t base, const char *tag) {
+static void ff_scan_window(NSString *kind, const char *detail, const uint8_t *p, size_t size, size_t off, uintptr_t base, NSString *tag) {
     size_t wlo = off > 900 ? off - 900 : 0;
     size_t wlen = (size - wlo) > 1800 ? 1800 : (size - wlo);
     fflog([NSString stringWithFormat:@"MSCAN %@ %s addr=0x%llx win=%zu up=%d", tag, detail, (unsigned long long)(base + off), wlen, ff_uptime()]);
