@@ -390,18 +390,6 @@ static void ff_hook_ggp(void) {
     if (dladdr((void *)imp, &di) && di.dli_fbase) { base = di.dli_fname ? strrchr(di.dli_fname, '/') + 1 : "?"; off = (uintptr_t)imp - (uintptr_t)di.dli_fbase; }
     fflog([NSString stringWithFormat:@"GGSEC hooking %s types=%s imp=%s+0x%lx", class_getName(cls), types ? types : "?", base, (unsigned long)off]);
     g_orig_GGP = method_setImplementation(m, (IMP)ff_GGP_getFFSecurityInfo);
-    dispatch_async(dispatch_get_main_queue(), ^{
-        @autoreleasepool {
-            Class c = objc_getClass("GGP_Info");
-            if (!c) return;
-            id inst = ((id (*)(id, SEL))objc_msgSend)((id)c, sel_registerName("alloc"));
-            inst = ((id (*)(id, SEL))objc_msgSend)(inst, sel_registerName("init"));
-            if (inst) {
-                fflog(@"GGSEC self-invoking getFFSecurityInfo");
-                ((id (*)(id, SEL))objc_msgSend)(inst, sel_registerName("GGP_getFFSecurityInfo"));
-            }
-        }
-    });
 }
 
 static void *ggp_watch_thread(void *) {
