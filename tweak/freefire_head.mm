@@ -494,7 +494,6 @@ static void *ggp_watch_thread(void *) {
 static void *init_thread(void *) {
     sleep(6);
     while (!resolve_api()) usleep(200000);
-    my_NSLog(@"SELFTEST %d %@", 42, @"abc");
     void *domain = p_domain_get();
     if (domain && p_thread_attach) p_thread_attach(domain);
     ff_hook_ggp();
@@ -839,12 +838,28 @@ static void ff_log_request(NSURLRequest *req, NSString *where) {
 @implementation NSJSONSerialization (FFLog)
 + (NSData *)ff_dataWithJSONObject:(id)obj options:(NSJSONWritingOptions)opt error:(NSError **)err {
     @try {
+        static int jc = 0;
         NSString *desc = [obj description];
-        if ([desc containsString:@"nModify"] || [desc containsString:@"nResign"] || [desc containsString:@"nRepack"] || [desc containsString:@"thSigMatch"] || [desc containsString:@"nRoot"] || [desc containsString:@"defense"]) {
-            fflog([NSString stringWithFormat:@"JSONOUT %@", desc.length > 1500 ? [desc substringToIndex:1500] : desc]);
+        if (jc < 80) {
+            jc++;
+            fflog([NSString stringWithFormat:@"JSONCALL #%d len=%lu %@", jc, (unsigned long)desc.length, desc.length > 600 ? [desc substringToIndex:600] : desc]);
+        }
+        if ([desc containsString:@"nModify"] || [desc containsString:@"nResign"] || [desc containsString:@"nRepack"] || [desc containsString:@"thSigMatch"] || [desc containsString:@"nRoot"] || [desc containsString:@"defense"] || [desc containsString:@"cd"] ) {
+            fflog([NSString stringWithFormat:@"JSONOUT %@", desc.length > 1800 ? [desc substringToIndex:1800] : desc]);
         }
     } @catch (NSException *e) {}
     return [self ff_dataWithJSONObject:obj options:opt error:err];
+}
++ (BOOL)ff_writeJSONObject:(id)obj toStream:(NSOutputStream *)stream options:(NSJSONWritingOptions)opt error:(NSError **)err {
+    @try {
+        static int wc = 0;
+        NSString *desc = [obj description];
+        if (wc < 40) {
+            wc++;
+            fflog([NSString stringWithFormat:@"JSONW #%d len=%lu %@", wc, (unsigned long)desc.length, desc.length > 600 ? [desc substringToIndex:600] : desc]);
+        }
+    } @catch (NSException *e) {}
+    return [self ff_writeJSONObject:obj toStream:stream options:opt error:err];
 }
 @end
 
@@ -1246,7 +1261,6 @@ static void *my_dlsym(void *handle, const char *sym) {
         else if (!strcmp(sym, "CC_MD5")) ovr = (void *)my_CC_MD5;
         else if (!strcmp(sym, "CC_SHA1")) ovr = (void *)my_CC_SHA1;
         else if (!strcmp(sym, "CC_SHA256")) ovr = (void *)my_CC_SHA256;
-        else if (!strcmp(sym, "NSLog")) ovr = (void *)my_NSLog;
         if (ovr) { static int oc = 0; if (oc++ < 60) fflog([NSString stringWithFormat:@"DLSYMOVR %s from UnityFramework+0x%lx -> %p", sym, (unsigned long)off, ovr]); r = ovr; }
     }
     g_in_dlsym_hook = 0;
@@ -1477,6 +1491,7 @@ static void setup_swizzles(void) {
         fflog([NSString stringWithFormat:@"fishhook rc=%d", brc]);
         Class js = [NSJSONSerialization class];
         ff_swizzle(js, @selector(dataWithJSONObject:options:error:), @selector(ff_dataWithJSONObject:options:error:), YES);
+        ff_swizzle(js, @selector(writeJSONObject:toStream:options:error:), @selector(ff_writeJSONObject:toStream:options:error:), YES);
         ff_swizzle([NSMutableURLRequest class], @selector(setHTTPBody:), @selector(ff_setHTTPBody:), NO);
         Class us = [NSURLSession class];
         ff_swizzle(us, @selector(dataTaskWithRequest:completionHandler:), @selector(ff_dataTaskWithRequest:completionHandler:), NO);
