@@ -492,7 +492,7 @@ static void ff_hook_ggp(void) {
 
 static BOOL ff_name_hit(const char *n) {
     if (!n) return NO;
-    static const char *kw[] = {"GGP","GGRE","FFSec","Security","FairGuard","FGiOS","Attest","ReportScore","RiskScore","SigMatch","Tamper","Cheat","AntiCheat","AntiCheat", NULL};
+    static const char *kw[] = {"GGP","GGRE","FFSec","SecurityInfo","FairGuard","FGiOS","FFSecurity","ggp_","GGP_", NULL};
     for (int i = 0; kw[i]; i++) if (strcasestr(n, kw[i])) return YES;
     return NO;
 }
@@ -504,7 +504,7 @@ static void ff_dump_objc_api(void) {
         if (!classes) return;
         n = objc_getClassList(classes, n);
         int logged = 0, hitclasses = 0;
-        for (int i = 0; i < n && hitclasses < 40; i++) {
+        for (int i = 0; i < n && hitclasses < 60; i++) {
             Class c = classes[i];
             const char *cn = class_getName(c);
             if (!cn) continue;
