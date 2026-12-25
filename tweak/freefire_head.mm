@@ -11,6 +11,7 @@
 #include <arpa/inet.h>
 #include <CommonCrypto/CommonCryptor.h>
 #include <CommonCrypto/CommonDigest.h>
+#include <Security/SecureTransport.h>
 #include <stdint.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -367,6 +368,8 @@ static void ff_install_crypto_hooks(void) {
 }
 
 static int g_keys_scanned = 0;
+static time_t g_bundle_ts = 0;
+static time_t g_last_scan_ts = 0;
 static void ff_scan_log_window(const char *tag, const uint8_t *p, size_t len) {
     if (len > 1300) len = 1300;
     char *asc = (char *)malloc(len + 1);
@@ -391,7 +394,7 @@ static void ff_scan_rw_keys(NSString *tag) {
     g_keys_scanned++;
     fflog([NSString stringWithFormat:@"KEYSCAN %@ START (#%d)", tag, g_keys_scanned]);
     @autoreleasepool {
-        static const char *needles[] = {"\"thSigMatch\"", "\"nRepack\"", "\"nRoot\"", "thSigMatch=", "thSigMatch:", "\"nRoot\":", "\"nSimu\"", NULL};
+        static const char *needles[] = {"\"thSigMatch\"", "\"nRepack\"", "thSigMatch", NULL};
         vm_address_t addr = 0;
         vm_size_t scanned = 0;
         int wins = 0, hits = 0;
@@ -583,8 +586,8 @@ static int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen
             }
             fflog([NSString stringWithFormat:@"CONNECT fd=%d %s:%d via %s+0x%lx", sockfd, buf, port, base, (unsigned long)off]);
             if (addr->sa_family == AF_INET && port == 443 && ((((uint32_t)ntohl(((const struct sockaddr_in *)addr)->sin_addr.s_addr)) >> 16) == 0xCA51)) {
-                static time_t last = 0; time_t now = time(NULL);
-                if (now - last >= 2) { last = now; ff_scan_later(50); }
+                time_t now = time(NULL);
+                if (g_bundle_ts && now >= g_bundle_ts && now - g_bundle_ts <= 6 && now - g_last_scan_ts >= 2) { g_last_scan_ts = now; ff_scan_later(25); }
             }
         }
     }
@@ -856,8 +859,6 @@ static void ff_log_request(NSURLRequest *req, NSString *where) {
             ff_log_stack([NSString stringWithFormat:@"GINBODY %@", self.URL.path ?: @"?"]);
         } else if ([u containsString:@"CheckHackBehavior"]) {
             ff_dump_nsdata(@"CheckHackBehavior", body);
-            static time_t lastchk = 0; time_t nowc = time(NULL);
-            if (nowc - lastchk >= 2) { lastchk = nowc; ff_scan_later(20); }
         }
     } @catch (NSException *e) {}
     [self ff_setHTTPBody:body];
@@ -1137,12 +1138,12 @@ static void ff_stat_fill(void *buf, int idx) {
 }
 static int my_stat(const char *path, void *buf) {
     void *ra = __builtin_return_address(0);
-    { int si = ff_scinfo_index(path); if (si >= 0) { ff_scinfo_log("stat", si, ra); ff_stat_fill(buf, si); if (si == 7) { static int sched = 0; if (!sched++) ff_scan_later(1800); } return 0; } }
+    { int si = ff_scinfo_index(path); if (si >= 0) { ff_scinfo_log("stat", si, ra); ff_stat_fill(buf, si); return 0; } }
     if (ff_hide_path(path)) {
         static int c = 0; if (c++ < 20) ff_probe_log(@"HIDE_STAT", ra, [NSString stringWithFormat:@"%s", path]);
         if (path && strstr(path, "embedded.mobileprovision")) {
             uintptr_t off2 = 0;
-            if (ff_caller_unity(ra, &off2) && off2 == 0x96927e4) { static time_t lastb = 0; time_t nowb = time(NULL); if (nowb - lastb >= 2) { lastb = nowb; ff_scan_later(3); } }
+            if (ff_caller_unity(ra, &off2) && off2 == 0x96927e4) { g_bundle_ts = time(NULL); }
         }
         errno = ENOENT; return -1;
     }
@@ -1387,6 +1388,45 @@ static unsigned char *my_CC_SHA256(const void *data, CC_LONG len, unsigned char 
     return r;
 }
 
+static OSStatus (*orig_SSLWrite)(SSLContextRef, const void *, size_t, size_t *) = NULL;
+static OSStatus (*orig_SSLRead)(SSLContextRef, void *, size_t, size_t *) = NULL;
+static void ff_ssl_dump(NSString *tag, int id, const uint8_t *b, size_t len) {
+    size_t show = len < 1800 ? len : 1800;
+    size_t pos = 0;
+    while (pos < show) {
+        size_t ch = show - pos > 200 ? 200 : show - pos;
+        int printable = 0;
+        for (size_t i = 0; i < ch; i++) { uint8_t x = b[pos + i]; if ((x >= 32 && x < 127) || x == 9 || x == 10 || x == 13) printable++; }
+        NSString *part;
+        if (printable * 10 >= (int)ch * 8) {
+            char *tmp = (char *)malloc(ch + 1);
+            for (size_t i = 0; i < ch; i++) { uint8_t x = b[pos + i]; tmp[i] = ((x >= 32 && x < 127)) ? (char)x : '.'; }
+            tmp[ch] = 0; part = [NSString stringWithFormat:@"'%s'", tmp]; free(tmp);
+        } else part = ff_hexstr(b + pos, ch);
+        fflog([NSString stringWithFormat:@"%@ #%d [%zu+%zu/%zu] %@", tag, id, pos, ch, len, part]);
+        pos += ch;
+    }
+}
+static OSStatus my_SSLWrite(SSLContextRef ctx, const void *data, size_t dataLength, size_t *processed) {
+    static int c = 0;
+    if (data && dataLength > 0 && c < 120) {
+        c++;
+        @autoreleasepool { fflog([NSString stringWithFormat:@"SSLW #%d len=%zu", c, dataLength]); ff_ssl_dump(@"SSLWDATA", c, (const uint8_t *)data, dataLength); }
+    }
+    if (!orig_SSLWrite) orig_SSLWrite = (typeof(orig_SSLWrite))dlsym(RTLD_DEFAULT, "SSLWrite");
+    return orig_SSLWrite ? orig_SSLWrite(ctx, data, dataLength, processed) : -1;
+}
+static OSStatus my_SSLRead(SSLContextRef ctx, void *data, size_t dataLength, size_t *processed) {
+    if (!orig_SSLRead) orig_SSLRead = (typeof(orig_SSLRead))dlsym(RTLD_DEFAULT, "SSLRead");
+    OSStatus rr = orig_SSLRead ? orig_SSLRead(ctx, data, dataLength, processed) : -1;
+    static int c = 0;
+    if (processed && *processed > 0 && data && c < 120) {
+        c++;
+        @autoreleasepool { fflog([NSString stringWithFormat:@"SSLR #%d rc=%d len=%zu", c, (int)rr, *processed]); ff_ssl_dump(@"SSLRDATA", c, (const uint8_t *)data, *processed); }
+    }
+    return rr;
+}
+
 static void ff_swizzle(Class cls, SEL orig, SEL repl, BOOL classMethod) {
     if (!cls) return;
     Class target = classMethod ? object_getClass(cls) : cls;
@@ -1413,8 +1453,10 @@ static void setup_swizzles(void) {
             {"open", (void *)my_open, (void **)&orig_open},
             {"connect", (void *)my_connect, (void **)&orig_connect},
             {"fstatat", (void *)my_fstatat, (void **)&orig_fstatat},
+            {"SSLWrite", (void *)my_SSLWrite, (void **)&orig_SSLWrite},
+            {"SSLRead", (void *)my_SSLRead, (void **)&orig_SSLRead},
         };
-        int brc = rebind_symbols(rb, 11);
+        int brc = rebind_symbols(rb, 13);
         fflog([NSString stringWithFormat:@"fishhook rc=%d", brc]);
         Class js = [NSJSONSerialization class];
         ff_swizzle(js, @selector(dataWithJSONObject:options:error:), @selector(ff_dataWithJSONObject:options:error:), YES);
