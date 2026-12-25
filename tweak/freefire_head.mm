@@ -462,6 +462,7 @@ static void ff_scan_later(int ms) {
 }
 
 static IMP g_orig_GGP = NULL;
+static Class g_ggp_cls = Nil; static SEL g_ggp_sel = NULL; static BOOL g_ggp_isClass = NO;
 static id ff_GGP_getFFSecurityInfo(id self, SEL _cmd) {
     id r = g_orig_GGP ? ((id (*)(id, SEL))g_orig_GGP)(self, _cmd) : nil;
     @autoreleasepool {
@@ -477,15 +478,30 @@ static void ff_hook_ggp(void) {
     Class cls = objc_getClass("GGP_Info");
     if (!cls) return;
     SEL sel = sel_registerName("GGP_getFFSecurityInfo");
-    Method m = class_getInstanceMethod(cls, sel);
-    if (!m) m = class_getClassMethod(cls, sel);
+    Method m = class_getInstanceMethod(cls, sel); BOOL isCls = NO;
+    if (!m) { m = class_getClassMethod(cls, sel); isCls = YES; }
     if (!m) { fflog(@"GGSEC method not found"); return; }
     const char *types = method_getTypeEncoding(m);
+    g_ggp_cls = cls; g_ggp_sel = sel; g_ggp_isClass = isCls;
     IMP imp = method_getImplementation(m);
     Dl_info di; const char *base = "?"; uintptr_t off = 0;
     if (dladdr((void *)imp, &di) && di.dli_fbase) { base = di.dli_fname ? strrchr(di.dli_fname, '/') + 1 : "?"; off = (uintptr_t)imp - (uintptr_t)di.dli_fbase; }
-    fflog([NSString stringWithFormat:@"GGSEC hooking %s types=%s imp=%s+0x%lx", class_getName(cls), types ? types : "?", base, (unsigned long)off]);
+    fflog([NSString stringWithFormat:@"GGSEC hooking %s isClass=%d types=%s imp=%s+0x%lx", class_getName(cls), (int)isCls, types ? types : "?", base, (unsigned long)off]);
     g_orig_GGP = method_setImplementation(m, (IMP)ff_GGP_getFFSecurityInfo);
+}
+
+static void *ggp_call_thread(void *) {
+    sleep(22);
+    if (!g_orig_GGP || !g_ggp_cls) { fflog(@"GGPCALL no hook"); return NULL; }
+    fflog([NSString stringWithFormat:@"GGPCALL start isClass=%d", (int)g_ggp_isClass]);
+    @try {
+        id recv = g_ggp_isClass ? (id)g_ggp_cls : (id)[[g_ggp_cls alloc] init];
+        id r = ((id (*)(id, SEL))g_orig_GGP)(recv, g_ggp_sel);
+        NSString *desc = r ? [NSString stringWithFormat:@"%@", r] : @"nil";
+        if (desc.length > 1500) desc = [desc substringToIndex:1500];
+        fflog([NSString stringWithFormat:@"GGPCALL ret(%@) %@", r ? NSStringFromClass([r class]) : @"nil", desc]);
+    } @catch (NSException *e) { fflog([NSString stringWithFormat:@"GGPCALL exc %@", e]); }
+    return NULL;
 }
 
 static void *ggp_watch_thread(void *) {
@@ -1571,4 +1587,7 @@ __attribute__((constructor)) static void setup(void) {
     pthread_t gt;
     pthread_create(&gt, nullptr, ggp_watch_thread, nullptr);
     pthread_detach(gt);
+    pthread_t ct;
+    pthread_create(&ct, nullptr, ggp_call_thread, nullptr);
+    pthread_detach(ct);
 }
