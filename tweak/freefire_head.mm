@@ -413,7 +413,7 @@ static void *ggp_watch_thread(void *) {
     return nullptr;
 }
 
-static void *init_thread(void *) {static void *init_thread(void *) {
+static void *init_thread(void *) {
     sleep(6);
     while (!resolve_api()) usleep(200000);
     void *domain = p_domain_get();
