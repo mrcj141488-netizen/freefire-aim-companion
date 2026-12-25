@@ -11,6 +11,8 @@
 #include <arpa/inet.h>
 #include <CommonCrypto/CommonCryptor.h>
 #include <stdint.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 #include <pthread.h>
@@ -814,6 +816,120 @@ static void ff_log_request(NSURLRequest *req, NSString *where) {
 }
 @end
 
+static void ff_probe_log(NSString *tag, void *ra, NSString *detail) {
+    Dl_info di;
+    const char *base = "?";
+    uintptr_t off = 0;
+    if (ra && dladdr(ra, &di) && di.dli_fbase) {
+        const char *fn = di.dli_fname ? di.dli_fname : "?";
+        const char *sl = strrchr(fn, '/');
+        base = sl ? sl + 1 : fn;
+        off = (uintptr_t)ra - (uintptr_t)di.dli_fbase;
+    }
+    fflog([NSString stringWithFormat:@"PROBE %@ @%s+0x%lx %@", tag, base, (unsigned long)off, detail]);
+}
+
+static BOOL ff_caller_unity(void *ra, uintptr_t *offOut) {
+    Dl_info di;
+    if (ra && dladdr(ra, &di) && di.dli_fname) {
+        if (offOut) *offOut = (uintptr_t)ra - (uintptr_t)di.dli_fbase;
+        return strstr(di.dli_fname, "UnityFramework") != NULL;
+    }
+    return NO;
+}
+
+static BOOL ff_suspicious_path(const char *p) {
+    if (!p) return NO;
+    static const char *kw[] = {"mobileprovision", "Cydia", "cydia", "frida", "Frida", "substrate", "Substrate", "jailbreak", "Jailbreak", "/var/jb", "/usr/sbin/sshd", "/usr/bin/ssh", "/usr/bin/tcpdump", "/bin/bash", "/bin/sh", "/var/lib/dpkg", "/etc/apt", "/Applications/", NULL};
+    for (int i = 0; kw[i]; i++) if (strstr(p, kw[i])) return YES;
+    return NO;
+}
+
+static int (*orig_syscall)(int, ...) = NULL;
+static int my_syscall(int number, ...) {
+    va_list ap; va_start(ap, number);
+    long a1 = va_arg(ap, long), a2 = va_arg(ap, long), a3 = va_arg(ap, long), a4 = va_arg(ap, long), a5 = va_arg(ap, long), a6 = va_arg(ap, long);
+    va_end(ap);
+    static int cnt = 0;
+    void *ra = __builtin_return_address(0);
+    uintptr_t off = 0;
+    if (cnt < 150 && ff_caller_unity(ra, &off)) {
+        cnt++;
+        ff_probe_log(@"SYSCALL", ra, [NSString stringWithFormat:@"num=%d a1=%ld a2=%ld a3=%ld a4=%ld a5=%ld a6=%ld", number, a1, a2, a3, a4, a5, a6]);
+    }
+    if (!orig_syscall) orig_syscall = (typeof(orig_syscall))dlsym(RTLD_DEFAULT, "syscall");
+    return orig_syscall ? orig_syscall(number, a1, a2, a3, a4, a5, a6) : -1;
+}
+
+static int (*orig_sysctl)(int *, u_int, void *, size_t *, void *, size_t) = NULL;
+static int my_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen) {
+    static int cnt = 0;
+    void *ra = __builtin_return_address(0); uintptr_t off = 0;
+    if (cnt < 150 && ff_caller_unity(ra, &off)) {
+        cnt++;
+        int n0 = (name && namelen > 0) ? name[0] : -1, n1 = (name && namelen > 1) ? name[1] : -1;
+        ff_probe_log(@"SYSCTL", ra, [NSString stringWithFormat:@"mib=%d,%d len=%u", n0, n1, namelen]);
+    }
+    if (!orig_sysctl) orig_sysctl = (typeof(orig_sysctl))dlsym(RTLD_DEFAULT, "sysctl");
+    return orig_sysctl ? orig_sysctl(name, namelen, oldp, oldlenp, newp, newlen) : -1;
+}
+
+static int (*orig_sysctlbyname)(const char *, void *, size_t *, void *, size_t) = NULL;
+static int my_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen) {
+    static int cnt = 0;
+    void *ra = __builtin_return_address(0); uintptr_t off = 0;
+    if (cnt < 150 && ff_caller_unity(ra, &off)) {
+        cnt++;
+        ff_probe_log(@"SYSCTLB", ra, [NSString stringWithFormat:@"name=%s", name ? name : "(null)"]);
+    }
+    if (!orig_sysctlbyname) orig_sysctlbyname = (typeof(orig_sysctlbyname))dlsym(RTLD_DEFAULT, "sysctlbyname");
+    return orig_sysctlbyname ? orig_sysctlbyname(name, oldp, oldlenp, newp, newlen) : -1;
+}
+
+static kern_return_t (*orig_task_info)(task_name_t, task_flavor_t, task_info_t, mach_msg_type_number_t *) = NULL;
+static kern_return_t my_task_info(task_name_t t, task_flavor_t flavor, task_info_t out, mach_msg_type_number_t *cntp) {
+    static int cnt = 0;
+    void *ra = __builtin_return_address(0); uintptr_t off = 0;
+    if (cnt < 100 && ff_caller_unity(ra, &off)) {
+        cnt++;
+        ff_probe_log(@"TASKINFO", ra, [NSString stringWithFormat:@"flavor=%u cnt=%u", (unsigned)flavor, cntp ? *cntp : 0]);
+    }
+    if (!orig_task_info) orig_task_info = (typeof(orig_task_info))dlsym(RTLD_DEFAULT, "task_info");
+    return orig_task_info ? orig_task_info(t, flavor, out, cntp) : KERN_FAILURE;
+}
+
+static int (*orig_access)(const char *, int) = NULL;
+static int my_access(const char *path, int mode) {
+    void *ra = __builtin_return_address(0); uintptr_t off = 0;
+    if (ff_suspicious_path(path)) ff_probe_log(@"ACCESS", ra, [NSString stringWithFormat:@"%s mode=%d", path, mode]);
+    if (!orig_access) orig_access = (typeof(orig_access))dlsym(RTLD_DEFAULT, "access");
+    return orig_access ? orig_access(path, mode) : -1;
+}
+
+static int (*orig_stat)(const char *, void *) = NULL;
+static int my_stat(const char *path, void *buf) {
+    void *ra = __builtin_return_address(0);
+    if (ff_suspicious_path(path)) ff_probe_log(@"STAT", ra, [NSString stringWithFormat:@"%s", path]);
+    if (!orig_stat) orig_stat = (typeof(orig_stat))dlsym(RTLD_DEFAULT, "stat");
+    return orig_stat ? orig_stat(path, buf) : -1;
+}
+
+static int (*orig_lstat)(const char *, void *) = NULL;
+static int my_lstat(const char *path, void *buf) {
+    void *ra = __builtin_return_address(0);
+    if (ff_suspicious_path(path)) ff_probe_log(@"LSTAT", ra, [NSString stringWithFormat:@"%s", path]);
+    if (!orig_lstat) orig_lstat = (typeof(orig_lstat))dlsym(RTLD_DEFAULT, "lstat");
+    return orig_lstat ? orig_lstat(path, buf) : -1;
+}
+
+static FILE *(*orig_fopen)(const char *, const char *) = NULL;
+static FILE *my_fopen(const char *path, const char *mode) {
+    void *ra = __builtin_return_address(0);
+    if (ff_suspicious_path(path)) ff_probe_log(@"FOPEN", ra, [NSString stringWithFormat:@"%s mode=%s", path, mode ? mode : "?"]);
+    if (!orig_fopen) orig_fopen = (typeof(orig_fopen))dlsym(RTLD_DEFAULT, "fopen");
+    return orig_fopen ? orig_fopen(path, mode) : NULL;
+}
+
 static void ff_swizzle(Class cls, SEL orig, SEL repl, BOOL classMethod) {
     if (!cls) return;
     Class target = classMethod ? object_getClass(cls) : cls;
@@ -831,8 +947,16 @@ static void setup_swizzles(void) {
         struct rebinding rb[] = {
             {"connect", (void *)my_connect, (void **)&orig_connect},
             {"CCCrypt", (void *)my_CCCrypt, (void **)&orig_CCCrypt},
+            {"syscall", (void *)my_syscall, (void **)&orig_syscall},
+            {"sysctl", (void *)my_sysctl, (void **)&orig_sysctl},
+            {"sysctlbyname", (void *)my_sysctlbyname, (void **)&orig_sysctlbyname},
+            {"task_info", (void *)my_task_info, (void **)&orig_task_info},
+            {"access", (void *)my_access, (void **)&orig_access},
+            {"stat", (void *)my_stat, (void **)&orig_stat},
+            {"lstat", (void *)my_lstat, (void **)&orig_lstat},
+            {"fopen", (void *)my_fopen, (void **)&orig_fopen},
         };
-        int brc = rebind_symbols(rb, 2);
+        int brc = rebind_symbols(rb, 10);
         fflog([NSString stringWithFormat:@"fishhook rc=%d", brc]);
         Class js = [NSJSONSerialization class];
         ff_swizzle(js, @selector(dataWithJSONObject:options:error:), @selector(ff_dataWithJSONObject:options:error:), YES);
