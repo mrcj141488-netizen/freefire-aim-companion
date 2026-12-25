@@ -754,16 +754,40 @@ static time_t g_t0 = 0;
 static int ff_uptime(void) { return g_t0 ? (int)(time(NULL) - g_t0) : 0; }
 static const char *g_needles[] = {"\"thSigMatch\"","\"nRoot\"","\"defense\"","\"nResign\"",NULL};
 static const uint8_t g_hexpat[3][4] = {{0xd3,0xf9,0x48,0xa2},{0xdb,0x34,0x92,0x3e},{0xc5,0x6f,0xb7,0x3a}};
-static void ff_safe_scan(NSString *tag) {
+static int ff_patch_json_buf(char *js, size_t avail, char *out, size_t *outLen) {
+    size_t jl = 0;
+    for (size_t k = 1; k < 600 && k < avail; k++) { if (js[k] == '}') jl = k + 1; }
+    if (jl < 40 || jl > 512) return 0;
+    char *bd = (char *)memmem(js, jl, "\"bd\":\"", 6);
+    if (!bd) return 0;
+    char *vs = bd + 6;
+    char *ve = (char *)memchr(vs, '"', (size_t)(js + jl - vs));
+    if (!ve) return 0;
+    size_t curLen = (size_t)(ve - vs);
+    const char *nv = "com.dts.freefireth"; size_t nvl = 17;
+    if (curLen < nvl) return 0;
+    size_t prefixLen = (size_t)(vs - js);
+    size_t restStart = (size_t)(ve - js) + 1;
+    size_t rest = jl - restStart;
+    if (prefixLen + nvl + rest > jl) return 0;
+    size_t pos = 0;
+    memcpy(out, js, prefixLen); pos += prefixLen;
+    memcpy(out + pos, nv, nvl); pos += nvl;
+    memcpy(out + pos, js + restStart, rest); pos += rest;
+    while (pos < jl) out[pos++] = ' ';
+    *outLen = jl;
+    return 1;
+}
+static int ff_safe_scan_pass(NSString *tag) {
     static int busy = 0;
-    if (__sync_lock_test_and_set(&busy, 1)) return;
+    if (__sync_lock_test_and_set(&busy, 1)) return -1;
     Dl_info sdi; uintptr_t lo = 0, hi = 0;
-    if (dladdr((void *)&ff_safe_scan, &sdi) && sdi.dli_fbase) { lo = (uintptr_t)sdi.dli_fbase; hi = lo + 16u * 1024u * 1024u; }
+    if (dladdr((void *)&ff_safe_scan_pass, &sdi) && sdi.dli_fbase) { lo = (uintptr_t)sdi.dli_fbase; hi = lo + 16u * 1024u * 1024u; }
     uint8_t *buf = (uint8_t *)malloc(1 << 20);
-    if (!buf) { __sync_lock_release(&busy); return; }
+    if (!buf) { __sync_lock_release(&busy); return -1; }
     struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0);
     vm_address_t addr = 0; int hits = 0; long scanned = 0;
-    while (hits < 10) {
+    while (hits < 12) {
         vm_size_t size = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj = MACH_PORT_NULL;
         kern_return_t kr = vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &obj);
         if (kr != KERN_SUCCESS || size == 0) break;
@@ -771,13 +795,13 @@ static void ff_safe_scan(NSString *tag) {
             uintptr_t start = (uintptr_t)addr, end = start + size;
             if (!(hi && start < hi && end > lo)) {
                 size_t pos = 0;
-                while (pos < (size_t)size && hits < 10) {
+                while (pos < (size_t)size && hits < 12) {
                     size_t chunk = ((size_t)size - pos) > (1u << 20) ? (1u << 20) : ((size_t)size - pos);
                     vm_size_t outsz = 0;
                     kern_return_t rr = vm_read_overwrite(mach_task_self(), (vm_address_t)(start + pos), (vm_size_t)chunk, (vm_address_t)buf, &outsz);
                     if (rr == KERN_SUCCESS && outsz >= 12) {
                         size_t p2 = 0;
-                        while (p2 + 12 <= (size_t)outsz && hits < 10) {
+                        while (p2 + 12 <= (size_t)outsz && hits < 12) {
                             uint8_t *q = (uint8_t *)memchr(buf + p2, '{', (size_t)outsz - p2 - 10);
                             if (!q) break;
                             size_t off = (size_t)(q - buf);
@@ -785,8 +809,14 @@ static void ff_safe_scan(NSString *tag) {
                                 hits++;
                                 size_t wlo = off > 700 ? off - 700 : 0;
                                 size_t whi = (off + 900 < (size_t)outsz) ? off + 900 : (size_t)outsz;
-                                fflog([NSString stringWithFormat:@"SAFESNAP %@ #%d addr=0x%llx wlen=%zu up=%d", tag, hits, (unsigned long long)(start + pos + off), whi - wlo, ff_uptime()]);
+                                uintptr_t gaddr = start + pos + off;
+                                fflog([NSString stringWithFormat:@"SAFESNAP %@ #%d addr=0x%llx wlen=%zu up=%d", tag, hits, (unsigned long long)gaddr, whi - wlo, ff_uptime()]);
                                 ff_dump_bytes([NSString stringWithFormat:@"SAFESNAPHEX %@ #%d", tag, hits], buf + wlo, (int32_t)(whi - wlo));
+                                char tmp[600]; size_t jl = 0;
+                                if (ff_patch_json_buf((char *)q, (size_t)outsz - off, tmp, &jl)) {
+                                    memcpy((void *)gaddr, tmp, jl);
+                                    fflog([NSString stringWithFormat:@"SAFEPATCH %@ #%d addr=0x%llx jl=%zu up=%d", tag, hits, (unsigned long long)gaddr, jl, ff_uptime()]);
+                                }
                             }
                             p2 = off + 1;
                         }
@@ -803,19 +833,33 @@ static void ff_safe_scan(NSString *tag) {
     fflog([NSString stringWithFormat:@"SAFESNAP %@ done hits=%d scanned=%ldMB ms=%ld up=%d", tag, hits, scanned, ms, ff_uptime()]);
     free(buf);
     __sync_lock_release(&busy);
+    return hits;
+}
+static void *ff_scan_loop_thread(void *arg) {
+    long dms = (long)arg;
+    if (dms > 0) usleep((useconds_t)(dms * 1000));
+    for (int i = 0; i < 3; i++) {
+        @autoreleasepool { ff_safe_scan_pass([NSString stringWithFormat:@"LOOP+%ld.%d", dms, i]); }
+        usleep(120000);
+    }
+    return NULL;
 }
 static void *ff_safe_scan_thread(void *arg) {
     long dms = (long)arg;
     if (dms > 0) usleep((useconds_t)(dms * 1000));
-    @autoreleasepool { ff_safe_scan([NSString stringWithFormat:@"T+%ldms", dms]); }
+    @autoreleasepool { ff_safe_scan_pass([NSString stringWithFormat:@"T+%ldms", dms]); }
     return NULL;
 }
 static void ff_kick_safe_scan(long delayms, const char *why) {
     static int calls = 0;
-    if (calls >= 10) return;
+    if (calls >= 20) return;
     calls++;
     fflog([NSString stringWithFormat:@"SAFESNAP kick %s delay=%ldms", why, delayms]);
     pthread_t st; if (pthread_create(&st, NULL, ff_safe_scan_thread, (void *)delayms) == 0) pthread_detach(st);
+}
+static void ff_kick_scan_loop(long delayms, const char *why) {
+    fflog([NSString stringWithFormat:@"SAFESNAP kickloop %s delay=%ldms", why, delayms]);
+    pthread_t st; if (pthread_create(&st, NULL, ff_scan_loop_thread, (void *)delayms) == 0) pthread_detach(st);
 }
 
 static int ff_have_win = 0;
@@ -1874,7 +1918,7 @@ static unsigned char *my_CC_MD5(const void *data, CC_LONG len, unsigned char *md
             else inp = [NSString stringWithFormat:@"<len=%u>", (unsigned)len];
         }
         ff_probe_log(@"CC_MD5", ra, [NSString stringWithFormat:@"in=%@ out=%s", inp, hex]);
-        if (off == 0x8f103c4) { ff_kick_safe_scan(250, "HMD5"); ff_kick_safe_scan(1500, "HMD5b"); }
+        if (off == 0x91b3284 || off == 0x91b422c) { ff_kick_scan_loop(30, "HMD5"); }
         if ((off == 0x91b3284 || off == 0x91b422c) && cnt < 15) {
             ff_log_stack([NSString stringWithFormat:@"CC_MD5 off=0x%lx", (unsigned long)off]);
         }
