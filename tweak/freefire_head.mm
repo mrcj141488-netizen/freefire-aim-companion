@@ -1196,6 +1196,19 @@ static int my_open(const char *path, int flags, ...) {
     return orig_open ? orig_open(path, flags, mode) : -1;
 }
 
+static void my_NSLog(NSString *fmt, ...) {
+    if (!fmt) return;
+    @autoreleasepool {
+        va_list ap; va_start(ap, fmt);
+        NSString *s = nil;
+        @try { s = [[NSString alloc] initWithFormat:fmt arguments:ap]; } @catch (NSException *e) { s = @"<nslog exception>"; }
+        va_end(ap);
+        if (!s) s = @"?";
+        if (s.length > 900) s = [[s substringToIndex:900] stringByAppendingString:@"..."];
+        fflog([@"NSLOG " stringByAppendingString:s]);
+    }
+}
+
 static void *(*orig_dlsym)(void *, const char *) = NULL;
 static __thread int g_in_dlsym_hook = 0;
 static unsigned char *my_CC_MD5(const void *, CC_LONG, unsigned char *);
@@ -1230,6 +1243,7 @@ static void *my_dlsym(void *handle, const char *sym) {
         else if (!strcmp(sym, "CC_MD5")) ovr = (void *)my_CC_MD5;
         else if (!strcmp(sym, "CC_SHA1")) ovr = (void *)my_CC_SHA1;
         else if (!strcmp(sym, "CC_SHA256")) ovr = (void *)my_CC_SHA256;
+        else if (!strcmp(sym, "NSLog")) ovr = (void *)my_NSLog;
         if (ovr) { static int oc = 0; if (oc++ < 60) fflog([NSString stringWithFormat:@"DLSYMOVR %s from UnityFramework+0x%lx -> %p", sym, (unsigned long)off, ovr]); r = ovr; }
     }
     g_in_dlsym_hook = 0;
