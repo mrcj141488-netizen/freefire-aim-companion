@@ -1993,6 +1993,22 @@ static void *my_memcpy(void *dst, const void *src, size_t n) {
     if (!orig_memcpy) orig_memcpy = (typeof(orig_memcpy))dlsym(RTLD_DEFAULT, "memcpy");
     void *r = orig_memcpy ? orig_memcpy(dst, src, n) : NULL;
     if (r && dst && n >= 64 && n <= 1024) ff_json_tamper(dst, n);
+    if (r && src && n >= 48 && n <= 2600) {
+        static __thread int jb = 0;
+        if (!jb) {
+            jb = 1;
+            const uint8_t *s2 = (const uint8_t *)src;
+            if (s2[0] == '{') {
+                static int jc = 0;
+                if (jc < 160) {
+                    jc++;
+                    fflog([NSString stringWithFormat:@"JSONCP #%d n=%zu", jc, n]);
+                    ff_dump_bytes([NSString stringWithFormat:@"JSONCPHEX #%d", jc], s2, (int32_t)(n > 640 ? 640 : n));
+                }
+            }
+            jb = 0;
+        }
+    }
     if (src && n >= 128 && n <= 40000) ff_mem_probe(src, n, dst, "memcpy");
     return r;
 }
