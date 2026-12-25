@@ -584,7 +584,15 @@ static void *init_thread(void *) {
     if (domain && p_thread_attach) p_thread_attach(domain);
     {
         @autoreleasepool {
-            void *ucls = find_class("Assembly-CSharp.dll", "COW", "UIModelLogin");
+            {
+                size_t nn = 0; void **av = (void **)p_domain_get_assemblies(domain, &nn);
+                NSMutableString *imgs = [NSMutableString string];
+                for (size_t ii = 0; ii < nn && ii < 80; ii++) { const char *inm = p_image_get_name(p_assembly_get_image(av[ii])); if (inm) [imgs appendFormat:@"%s,", inm]; }
+                fflog([NSString stringWithFormat:@"IMAGES n=%zu %@", nn, imgs]);
+            }
+            void *ucls = p_class_from_name(p_assembly_get_image(((void **)p_domain_get_assemblies(domain, &(size_t){0}))[0]), "COW", "UIModelLogin");
+            if (!ucls) ucls = find_class("Assembly-CSharp", "COW", "UIModelLogin");
+            if (!ucls) ucls = find_class("Assembly-CSharp.dll", "", "COW.UIModelLogin");
             fflog([NSString stringWithFormat:@"UML cls=%p", ucls]);
             if (ucls && p_class_get_methods && p_method_get_name) {
                 void *iter = nullptr, *mi = nullptr; int shown = 0, total = 0;
