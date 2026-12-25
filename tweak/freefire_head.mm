@@ -583,6 +583,7 @@ static CCCryptorStatus my_Update(CCCryptorRef ref, const void *dataIn, size_t da
 }
 
 static BOOL ff_should_fake(NSURLRequest *req) {
+    if (1) return NO;
     if (kDiagMode != 1) return NO;
     NSURL *u = req.URL;
     NSString *host = u.host.lowercaseString;
@@ -983,6 +984,15 @@ static unsigned char *(*orig_CC_MD5)(const void *, CC_LONG, unsigned char *) = N
 static unsigned char *my_CC_MD5(const void *data, CC_LONG len, unsigned char *md) {
     void *ra = __builtin_return_address(0); uintptr_t off = 0;
     if (!orig_CC_MD5) orig_CC_MD5 = (typeof(orig_CC_MD5))dlsym(RTLD_DEFAULT, "CC_MD5");
+    static const char *official = "com.dts.freefireth_98573T3W6L";
+    const char *showIn = NULL; char showBuf[192];
+    if (data && len > 0 && len < 160) {
+        memcpy(showBuf, data, len); showBuf[len] = 0; showIn = showBuf;
+        if (strstr(showBuf, "_CGBX93522Q") != NULL) {
+            fflog([NSString stringWithFormat:@"SPOOF MD5 '%s' -> '%s'", showBuf, official]);
+            data = official; len = (CC_LONG)strlen(official); showIn = official;
+        }
+    }
     unsigned char *r = orig_CC_MD5 ? orig_CC_MD5(data, len, md) : NULL;
     static int cnt = 0;
     if (cnt < 200 && ff_caller_unity(ra, &off)) {
@@ -990,12 +1000,10 @@ static unsigned char *my_CC_MD5(const void *data, CC_LONG len, unsigned char *md
         char hex[65] = {0};
         if (md) for (int i = 0; i < 16; i++) snprintf(hex + i*2, 3, "%02x", md[i]);
         NSString *inp = @"?";
-        if (data) {
-            if (len <= 96) {
-                const uint8_t *b = (const uint8_t *)data; BOOL pr = YES;
-                for (CC_LONG i = 0; i < len; i++) if (b[i] < 32 || b[i] > 126) { pr = NO; break; }
-                if (pr) inp = [NSString stringWithFormat:@"'%.*s'", (int)len, (const char *)data];
-                else inp = ff_hexstr(b, len);
+        if (showIn) {
+            if (strlen(showIn) <= 96) {
+                BOOL pr = YES; for (size_t i = 0; showIn[i]; i++) if ((unsigned char)showIn[i] < 32 || (unsigned char)showIn[i] > 126) { pr = NO; break; }
+                inp = pr ? [NSString stringWithFormat:@"'%s'", showIn] : ff_hexstr((const uint8_t *)showIn, len);
             } else inp = [NSString stringWithFormat:@"<len=%u>", (unsigned)len];
         }
         ff_probe_log(@"CC_MD5", ra, [NSString stringWithFormat:@"in=%@ out=%s", inp, hex]);
@@ -1057,22 +1065,11 @@ static void setup_swizzles(void) {
             return;
         }
         struct rebinding rb[] = {
-            {"connect", (void *)my_connect, (void **)&orig_connect},
-            {"CCCrypt", (void *)my_CCCrypt, (void **)&orig_CCCrypt},
-            {"syscall", (void *)my_syscall, (void **)&orig_syscall},
-            {"sysctl", (void *)my_sysctl, (void **)&orig_sysctl},
-            {"sysctlbyname", (void *)my_sysctlbyname, (void **)&orig_sysctlbyname},
-            {"task_info", (void *)my_task_info, (void **)&orig_task_info},
-            {"access", (void *)my_access, (void **)&orig_access},
             {"stat", (void *)my_stat, (void **)&orig_stat},
-            {"lstat", (void *)my_lstat, (void **)&orig_lstat},
-            {"fopen", (void *)my_fopen, (void **)&orig_fopen},
-            {"open", (void *)my_open, (void **)&orig_open},
+            {"access", (void *)my_access, (void **)&orig_access},
             {"CC_MD5", (void *)my_CC_MD5, (void **)&orig_CC_MD5},
-            {"CC_SHA1", (void *)my_CC_SHA1, (void **)&orig_CC_SHA1},
-            {"CC_SHA256", (void *)my_CC_SHA256, (void **)&orig_CC_SHA256},
         };
-        int brc = rebind_symbols(rb, 14);
+        int brc = rebind_symbols(rb, 3);
         fflog([NSString stringWithFormat:@"fishhook rc=%d", brc]);
         Class js = [NSJSONSerialization class];
         ff_swizzle(js, @selector(dataWithJSONObject:options:error:), @selector(ff_dataWithJSONObject:options:error:), YES);
@@ -1089,7 +1086,7 @@ static void setup_swizzles(void) {
         ff_swizzle(nc, @selector(sendAsynchronousRequest:queue:completionHandler:), @selector(ff_sendAsynchronousRequest:queue:completionHandler:), YES);
         ff_swizzle(nc, @selector(sendSynchronousRequest:returningResponse:error:), @selector(ff_sendSynchronousRequest:returningResponse:error:), YES);
         Class dc = objc_getClass("DCAppAttestService");
-        if (dc) {
+        if (dc && kDiagMode == 2) {
             ff_swizzle(dc, sel_registerName("attestKey:clientDataHash:completionHandler:"), sel_registerName("ff_attestKey:clientDataHash:completionHandler:"), NO);
             ff_swizzle(dc, sel_registerName("generateAssertion:clientDataHash:completionHandler:"), sel_registerName("ff_generateAssertion:clientDataHash:completionHandler:"), NO);
             ff_swizzle(dc, sel_registerName("generateKeyWithCompletionHandler:"), sel_registerName("ff_generateKeyWithCompletionHandler:"), NO);
