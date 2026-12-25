@@ -387,31 +387,28 @@ static void ff_scan_log_window(const char *tag, const uint8_t *p, size_t len) {
 static void ff_scan_rw_keys(NSString *tag) {
     if (g_keys_scanned >= 3) return;
     g_keys_scanned++;
+    fflog([NSString stringWithFormat:@"KEYSCAN %@ START", tag]);
     @autoreleasepool {
-        static const char *needles[] = {"\"thSigMatch\"", "\"nRepack\"", "\"nModify\"", "\"nResign\"", "\"nRoot\"", "\"nSimu\"", "\"nAccel\"", "\"nDebug\"", "\"defense\"", "thSigMatch", "nRepack", "nResign", "getFFSecurityInfo", NULL};
+        static const char *needles[] = {"\"thSigMatch\"", "thSigMatch", "\"nRepack\"", "\"nModify\"", NULL};
         vm_address_t addr = 0;
         vm_size_t scanned = 0;
         int hits = 0;
-        while (hits < 6 && scanned < (vm_size_t)1200 * 1024 * 1024) {
+        while (hits < 4 && scanned < (vm_size_t)800 * 1024 * 1024) {
             vm_size_t size = 0;
             vm_region_basic_info_data_64_t info;
             mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
             mach_port_t object_name = MACH_PORT_NULL;
             kern_return_t kr = vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &object_name);
             if (kr != KERN_SUCCESS || size == 0) break;
-            if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size > 0x1000 && size <= (vm_size_t)96 * 1024 * 1024) {
+            if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size > 0x1000 && size <= (vm_size_t)128 * 1024 * 1024) {
                 const uint8_t *p = (const uint8_t *)(uintptr_t)addr;
                 size_t probe = size < 65536 ? (size_t)size : 65536;
                 BOOL isMeta = memmem(p, probe, "Assembly-CSharp", 15) != NULL || memmem(p, probe, "global-metadata", 15) != NULL;
-                for (int ni = 0; needles[ni] && hits < 6; ni++) {
+                for (int ni = 0; needles[ni] && hits < 4; ni++) {
                     if (isMeta && needles[ni][0] != '"') continue;
                     size_t nl = strlen(needles[ni]);
-                    const uint8_t *cur = p;
-                    vm_size_t rem = size;
-                    int per = 0;
-                    while (rem > nl && per < 2 && hits < 6) {
-                        const uint8_t *hit = (const uint8_t *)memmem(cur, (size_t)rem, needles[ni], nl);
-                        if (!hit) break;
+                    const uint8_t *hit = (const uint8_t *)memmem(p, (size_t)size, needles[ni], nl);
+                    if (hit) {
                         vm_size_t off = (vm_size_t)(hit - p);
                         vm_size_t lo = off > 300 ? off - 300 : 0;
                         vm_size_t hi = off + 950 < size ? off + 950 : size;
@@ -419,8 +416,7 @@ static void ff_scan_rw_keys(NSString *tag) {
                         if (wlen > 1250) wlen = 1250;
                         fflog([NSString stringWithFormat:@"KEYSCAN %@ needle=%s at=0x%llx region=0x%llx size=0x%llx", tag, needles[ni], (unsigned long long)(addr + off), (unsigned long long)addr, (unsigned long long)size]);
                         ff_scan_log_window(needles[ni], p + lo, wlen);
-                        hits++; per++;
-                        cur = hit + nl; rem = (vm_size_t)(size - (cur - p));
+                        hits++;
                     }
                 }
                 scanned += size;
