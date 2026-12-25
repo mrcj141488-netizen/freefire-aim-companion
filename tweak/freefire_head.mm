@@ -598,6 +598,16 @@ static void ff_resolve_call_targets(void) {
                 void *cls = img_class(img, ci);
                 if (!cls) continue;
                 const char *cn = p_class_get_name ? p_class_get_name(cls) : "?";
+                if (cn && (strcmp(cn, "DAPAGLLINEL") == 0 || strcmp(cn, "CLFIIKMGKHI") == 0)) {
+                    fflog([NSString stringWithFormat:@"DAPCLS %s cls=%p", cn, cls]);
+                    void *it2 = nullptr, *m2 = nullptr;
+                    while (p_class_get_methods && (m2 = p_class_get_methods(cls, &it2))) {
+                        void *mp2 = *(void **)m2;
+                        uintptr_t o2 = (uintptr_t)mp2 - ubase;
+                        const char *mn2 = p_method_get_name ? p_method_get_name(m2) : "?";
+                        fflog([NSString stringWithFormat:@"DAPM %s::%s ptr=0x%lx", cn, mn2, (unsigned long)o2]);
+                    }
+                }
                 void *iter = nullptr, *mi = nullptr;
                 while (p_class_get_methods && (mi = p_class_get_methods(cls, &iter))) {
                     void *mp = *(void **)mi;
