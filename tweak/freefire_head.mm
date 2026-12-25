@@ -11,6 +11,8 @@
 #include <arpa/inet.h>
 #include <CommonCrypto/CommonCryptor.h>
 #include <CommonCrypto/CommonDigest.h>
+#include <CommonCrypto/CommonHMAC.h>
+#include <CommonCrypto/CommonKeyDerivation.h>
 #include <Security/SecureTransport.h>
 #include <stdint.h>
 #include <stdarg.h>
@@ -787,7 +789,9 @@ static CCCryptorStatus my_CCCrypt(CCOperation op, CCAlgorithm alg, CCOptions opt
             if (iv) for (int i = 0; i < 16; i++) snprintf(ihex + i * 2, 3, "%02x", ((const uint8_t *)iv)[i]);
             size_t plen = dataInLength < 48 ? dataInLength : 48;
             for (size_t i = 0; i < plen; i++) snprintf(phex + i * 2, 3, "%02x", ((const uint8_t *)dataIn)[i]);
-            fflog([NSString stringWithFormat:@"CCCrypt op=%d alg=%u opt=%u klen=%zu key=%s iv=%s inlen=%zu head=%s", (int)op, (unsigned)alg, (unsigned)options, keyLength, khex, ihex, dataInLength, phex]);
+            void *ra = __builtin_return_address(0); Dl_info di; const char *base = "?"; uintptr_t off = 0;
+            if (ra && dladdr(ra, &di) && di.dli_fbase) { const char *fn = di.dli_fname ? di.dli_fname : "?"; const char *sl = strrchr(fn, '/'); base = sl ? sl + 1 : fn; off = (uintptr_t)ra - (uintptr_t)di.dli_fbase; }
+            fflog([NSString stringWithFormat:@"CCCrypt op=%d alg=%u opt=%u klen=%zu key=%s iv=%s inlen=%zu head=%s @%s+0x%lx", (int)op, (unsigned)alg, (unsigned)options, keyLength, khex, ihex, dataInLength, phex, base, (unsigned long)off]);
         }
     }
     if (!orig_CCCrypt) orig_CCCrypt = (typeof(orig_CCCrypt))dlsym(RTLD_DEFAULT, "CCCrypt");
@@ -882,6 +886,41 @@ static CCCryptorStatus my_Update(CCCryptorRef ref, const void *dataIn, size_t da
     if (!orig_Update) orig_Update = (typeof(orig_Update))dlsym(RTLD_DEFAULT, "CCCryptorUpdate");
     if (!orig_Update) return kCCParamError;
     return orig_Update(ref, dataIn, dataInLength, dataOut, dataOutAvailable, dataOutMoved);
+}
+
+static CCCryptorStatus (*orig_Final)(CCCryptorRef, void *, size_t, size_t *) = NULL;
+static CCCryptorStatus my_Final(CCCryptorRef ref, void *dataOut, size_t dataOutAvailable, size_t *dataOutMoved) {
+    static int cnt = 0; void *ra = __builtin_return_address(0); Dl_info di; const char *base = "?"; uintptr_t off = 0;
+    if (ra && dladdr(ra, &di) && di.dli_fbase) { const char *fn = di.dli_fname ? di.dli_fname : "?"; const char *sl = strrchr(fn, '/'); base = sl ? sl + 1 : fn; off = (uintptr_t)ra - (uintptr_t)di.dli_fbase; }
+    if (cnt < 40) { cnt++; fflog([NSString stringWithFormat:@"CRYPTORFINAL ref=%p @%s+0x%lx", ref, base, (unsigned long)off]); }
+    if (!orig_Final) orig_Final = (typeof(orig_Final))dlsym(RTLD_DEFAULT, "CCCryptorFinal");
+    return orig_Final ? orig_Final(ref, dataOut, dataOutAvailable, dataOutMoved) : kCCParamError;
+}
+static CCCryptorStatus (*orig_Release)(CCCryptorRef) = NULL;
+static CCCryptorStatus my_Release(CCCryptorRef ref) {
+    if (!orig_Release) orig_Release = (typeof(orig_Release))dlsym(RTLD_DEFAULT, "CCCryptorRelease");
+    return orig_Release ? orig_Release(ref) : kCCParamError;
+}
+static void (*orig_CCHmac)(CCHmacAlgorithm, const void *, size_t, const void *, size_t, void *) = NULL;
+static void my_CCHmac(CCHmacAlgorithm alg, const void *key, size_t klen, const void *data, size_t dlen, void *macOut) {
+    static int cnt = 0;
+    if (cnt < 40) { cnt++; void *ra = __builtin_return_address(0); Dl_info di; const char *base = "?"; uintptr_t off = 0;
+        if (ra && dladdr(ra, &di) && di.dli_fbase) { const char *fn = di.dli_fname ? di.dli_fname : "?"; const char *sl = strrchr(fn, '/'); base = sl ? sl + 1 : fn; off = (uintptr_t)ra - (uintptr_t)di.dli_fbase; }
+        char khex[81] = {0}, dhex[81] = {0};
+        if (key) for (size_t i = 0; i < klen && i < 32; i++) snprintf(khex + i * 2, 3, "%02x", ((const uint8_t *)key)[i]);
+        if (data) for (size_t i = 0; i < dlen && i < 32; i++) snprintf(dhex + i * 2, 3, "%02x", ((const uint8_t *)data)[i]);
+        fflog([NSString stringWithFormat:@"CCHMAC alg=%d klen=%zu key=%s dlen=%zu head=%s @%s+0x%lx", (int)alg, klen, khex, dlen, dhex, base, (unsigned long)off]); }
+    if (!orig_CCHmac) orig_CCHmac = (typeof(orig_CCHmac))dlsym(RTLD_DEFAULT, "CCHmac");
+    if (orig_CCHmac) orig_CCHmac(alg, key, klen, data, dlen, macOut);
+}
+static int (*orig_PBKDF)(CCPBKDFAlgorithm, const char *, size_t, const uint8_t *, size_t, CCPseudoRandomAlgorithm, unsigned, uint8_t *, size_t) = NULL;
+static int my_PBKDF(CCPBKDFAlgorithm alg, const char *pw, size_t pwlen, const uint8_t *salt, size_t saltlen, CCPseudoRandomAlgorithm prf, unsigned rounds, uint8_t *dk, size_t dklen) {
+    static int cnt = 0;
+    if (cnt < 30) { cnt++; void *ra = __builtin_return_address(0); Dl_info di; const char *base = "?"; uintptr_t off = 0;
+        if (ra && dladdr(ra, &di) && di.dli_fbase) { const char *fn = di.dli_fname ? di.dli_fname : "?"; const char *sl = strrchr(fn, '/'); base = sl ? sl + 1 : fn; off = (uintptr_t)ra - (uintptr_t)di.dli_fbase; }
+        fflog([NSString stringWithFormat:@"PBKDF alg=%d pwlen=%zu rounds=%u saltlen=%zu dklen=%zu @%s+0x%lx", (int)alg, pwlen, rounds, saltlen, dklen, base, (unsigned long)off]); }
+    if (!orig_PBKDF) orig_PBKDF = (typeof(orig_PBKDF))dlsym(RTLD_DEFAULT, "CCKeyDerivationPBKDF");
+    return orig_PBKDF ? orig_PBKDF(alg, pw, pwlen, salt, saltlen, prf, rounds, dk, dklen) : -1;
 }
 
 static BOOL ff_should_fake(NSURLRequest *req) {
@@ -1706,8 +1745,16 @@ static void setup_swizzles(void) {
             {"fstatat", (void *)my_fstatat, (void **)&orig_fstatat},
             {"SSLWrite", (void *)my_SSLWrite, (void **)&orig_SSLWrite},
             {"SSLRead", (void *)my_SSLRead, (void **)&orig_SSLRead},
+            {"CCCrypt", (void *)my_CCCrypt, (void **)&orig_CCCrypt},
+            {"CCCryptorCreate", (void *)my_Create, (void **)&orig_Create},
+            {"CCCryptorCreateWithMode", (void *)my_CreateMode, (void **)&orig_CreateMode},
+            {"CCCryptorUpdate", (void *)my_Update, (void **)&orig_Update},
+            {"CCCryptorFinal", (void *)my_Final, (void **)&orig_Final},
+            {"CCCryptorRelease", (void *)my_Release, (void **)&orig_Release},
+            {"CCHmac", (void *)my_CCHmac, (void **)&orig_CCHmac},
+            {"CCKeyDerivationPBKDF", (void *)my_PBKDF, (void **)&orig_PBKDF},
         };
-        int brc = rebind_symbols(rb, 13);
+        int brc = rebind_symbols(rb, 21);
         fflog([NSString stringWithFormat:@"fishhook rc=%d", brc]);
         Class js = [NSJSONSerialization class];
         ff_swizzle(js, @selector(dataWithJSONObject:options:error:), @selector(ff_dataWithJSONObject:options:error:), YES);
