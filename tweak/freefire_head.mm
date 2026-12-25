@@ -582,6 +582,27 @@ static void *init_thread(void *) {
     while (!resolve_api()) usleep(200000);
     void *domain = p_domain_get();
     if (domain && p_thread_attach) p_thread_attach(domain);
+    {
+        @autoreleasepool {
+            void *ucls = find_class("Assembly-CSharp.dll", "COW", "UIModelLogin");
+            fflog([NSString stringWithFormat:@"UML cls=%p", ucls]);
+            if (ucls && p_class_get_methods && p_method_get_name) {
+                void *iter = nullptr, *mi = nullptr; int shown = 0, total = 0;
+                while ((mi = p_class_get_methods(ucls, &iter))) {
+                    const char *nm = p_method_get_name(mi);
+                    if (!nm) continue;
+                    total++;
+                    if (strcasestr(nm, "GGP") || strcasestr(nm, "Hack") || strcasestr(nm, "Report") || strcasestr(nm, "Gin")) {
+                        void *mp = *(void **)mi;
+                        Dl_info di; uintptr_t off = 0; const char *base = "?";
+                        if (mp && dladdr(mp, &di) && di.dli_fbase) { const char *fn = di.dli_fname ? di.dli_fname : "?"; const char *sl = strrchr(fn, '/'); base = sl ? sl + 1 : fn; off = (uintptr_t)mp - (uintptr_t)di.dli_fbase; }
+                        if (shown < 40) { shown++; fflog([NSString stringWithFormat:@"UMLM mi=%p ptr=%p %s+0x%lx %s", mi, mp, base, (unsigned long)off, nm]); }
+                    }
+                }
+                fflog([NSString stringWithFormat:@"UMLM total=%d shown=%d", total, shown]);
+            }
+        }
+    }
     ff_hook_ggp();
     ff_install_crypto_hooks();
 
