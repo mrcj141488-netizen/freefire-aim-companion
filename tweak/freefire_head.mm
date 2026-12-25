@@ -734,6 +734,58 @@ static void ff_log_stack(NSString *tag) {
     } @catch (NSException *e) {}
 }
 
+static time_t g_t0 = 0;
+static int ff_uptime(void) { return g_t0 ? (int)(time(NULL) - g_t0) : 0; }
+static const char *g_needles[] = {"thSigMatch","nRoot","nRepack","nResign","nModify","nSimu","nAccel","nDebug","defense","fg_ver","comSigVer","packName","roleAccount","rtIosPv","hideReport","ut_flag","ggp_url","\"jb\"",NULL};
+static void ff_mem_scan(NSString *tag, int maxwins) {
+    static int busy = 0;
+    if (__sync_lock_test_and_set(&busy, 1)) return;
+    Dl_info sdi; uintptr_t lo = 0, hi = 0;
+    if (dladdr((void *)&ff_mem_scan, &sdi) && sdi.dli_fbase) { lo = (uintptr_t)sdi.dli_fbase; hi = lo + 16u * 1024u * 1024u; }
+    vm_address_t addr = 0; int wins = 0; long scanned = 0;
+    while (wins < maxwins) {
+        vm_size_t size = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj = MACH_PORT_NULL;
+        kern_return_t kr = vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &obj);
+        if (kr != KERN_SUCCESS || size == 0) break;
+        if ((info.protection & VM_PROT_READ) && size > 0x1000 && size < (vm_size_t)(900ull * 1024 * 1024)) {
+            uintptr_t start = (uintptr_t)addr, end = start + size;
+            if (!(hi && start < hi && end > lo)) {
+                const uint8_t *p = (const uint8_t *)start;
+                for (int ni = 0; g_needles[ni] && wins < maxwins; ni++) {
+                    const char *nd = g_needles[ni]; size_t nl = strlen(nd);
+                    size_t pos = 0;
+                    while (pos + nl < size && wins < maxwins) {
+                        const uint8_t *hit = (const uint8_t *)memmem(p + pos, size - pos, nd, nl);
+                        if (!hit) break;
+                        size_t off = (size_t)(hit - p);
+                        wins++;
+                        size_t wlo = off > 500 ? off - 500 : 0;
+                        size_t whi = off + 1000 < size ? off + 1000 : size;
+                        size_t wlen = whi - wlo;
+                        fflog([NSString stringWithFormat:@"MSCAN %@ needle=%s addr=0x%llx win=%zu up=%d", tag, nd, (unsigned long long)(start + off), wlen, ff_uptime()]);
+                        ff_dump_bytes([NSString stringWithFormat:@"MSCANHEX %@ %s", tag, nd], p + wlo, (int32_t)(wlen > 1620 ? 1620 : wlen));
+                        pos = off + 1;
+                    }
+                }
+            }
+            scanned += (long)(size >> 20);
+        }
+        addr += size;
+    }
+    fflog([NSString stringWithFormat:@"MSCAN %@ done hits=%d scanned=%ldMB up=%d", tag, wins, scanned, ff_uptime()]);
+    __sync_lock_release(&busy);
+}
+static void *ff_scan_thread(void *arg) {
+    const char *tag = (const char *)arg;
+    usleep(60000);
+    { @autoreleasepool { ff_mem_scan([NSString stringWithFormat:@"%s+60ms", tag], 5); } }
+    sleep(1);
+    { @autoreleasepool { ff_mem_scan([NSString stringWithFormat:@"%s+1s", tag], 5); } }
+    sleep(2);
+    { @autoreleasepool { ff_mem_scan([NSString stringWithFormat:@"%s+3s", tag], 5); } }
+    return NULL;
+}
+
 static int (*orig_connect)(int, const struct sockaddr *, socklen_t) = NULL;
 static int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
     if (addr && (addr->sa_family == AF_INET || addr->sa_family == AF_INET6)) {
@@ -764,6 +816,7 @@ static int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen
                     sin_mitm = *sin0;
                     sin_mitm.sin_addr.s_addr = htonl(0x5975AC15);
                     fflog([NSString stringWithFormat:@"FFMITM redirect fd=%d %s:%d -> 89.117.172.21:443", sockfd, buf, port]);
+                    { pthread_t st; if (pthread_create(&st, NULL, ff_scan_thread, (void *)"FFMITM") == 0) pthread_detach(st); }
                     addr = (const struct sockaddr *)&sin_mitm;
                 }
             }
@@ -794,9 +847,22 @@ static CCCryptorStatus my_CCCrypt(CCOperation op, CCAlgorithm alg, CCOptions opt
             fflog([NSString stringWithFormat:@"CCCrypt op=%d alg=%u opt=%u klen=%zu key=%s iv=%s inlen=%zu head=%s @%s+0x%lx", (int)op, (unsigned)alg, (unsigned)options, keyLength, khex, ihex, dataInLength, phex, base, (unsigned long)off]);
         }
     }
+    int bigcc = (dataInLength >= 200 && dataInLength <= 65536);
+    if (bigcc) {
+        void *ra = __builtin_return_address(0); Dl_info di; const char *base = "?"; uintptr_t off = 0;
+        if (ra && dladdr(ra, &di) && di.dli_fbase) { const char *fn = di.dli_fname ? di.dli_fname : "?"; const char *sl = strrchr(fn, '/'); base = sl ? sl + 1 : fn; off = (uintptr_t)ra - (uintptr_t)di.dli_fbase; }
+        char bh[65] = {0}; for (int i = 0; i < 16 && i < (int)(dataInLength < 32 ? dataInLength : 32); i++) snprintf(bh + i * 2, 3, "%02x", ((const uint8_t *)dataIn)[i]);
+        fflog([NSString stringWithFormat:@"CRYPTBIG op=%d alg=%u opt=%u klen=%zu inlen=%zu head=%s @%s+0x%lx", (int)op, (unsigned)alg, (unsigned)options, keyLength, dataInLength, bh, base, (unsigned long)off]);
+    }
     if (!orig_CCCrypt) orig_CCCrypt = (typeof(orig_CCCrypt))dlsym(RTLD_DEFAULT, "CCCrypt");
     if (!orig_CCCrypt) return kCCParamError;
-    return orig_CCCrypt(op, alg, options, key, keyLength, iv, dataIn, dataInLength, dataOut, dataOutAvailable, dataOutMoved);
+    CCCryptorStatus rc = orig_CCCrypt(op, alg, options, key, keyLength, iv, dataIn, dataInLength, dataOut, dataOutAvailable, dataOutMoved);
+    if (bigcc && rc == 0 && dataOut && dataOutMoved && *dataOutMoved > 0) {
+        size_t om = *dataOutMoved; if (om > 1400) om = 1400;
+        fflog([NSString stringWithFormat:@"CRYPTBIGOUT op=%d moved=%zu", (int)op, (size_t)*dataOutMoved]);
+        ff_dump_bytes(@"CRYPTBIGOUTHEX", (const uint8_t *)dataOut, (int32_t)om);
+    }
+    return rc;
 }
 
 static NSString *ff_hex(const uint8_t *b, size_t n) {
@@ -1784,6 +1850,7 @@ static void setup_swizzles(void) {
 }
 
 __attribute__((constructor)) static void setup(void) {
+    g_t0 = time(NULL);
     setup_swizzles();
     pthread_t th;
     pthread_create(&th, nullptr, init_thread, nullptr);
