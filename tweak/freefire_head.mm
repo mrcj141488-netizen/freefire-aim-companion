@@ -26,7 +26,6 @@
 #include <sys/stat.h>
 #include <dispatch/dispatch.h>
 #include <mach/mach.h>
-#include <mach/mach_vm.h>
 
 static const float kHeadRadius = 0.10f;
 static const float kHeadHeight = 0.46f;
@@ -774,8 +773,8 @@ static void ff_safe_scan(NSString *tag) {
                 size_t pos = 0;
                 while (pos < (size_t)size && hits < 10) {
                     size_t chunk = ((size_t)size - pos) > (1u << 20) ? (1u << 20) : ((size_t)size - pos);
-                    mach_vm_size_t outsz = 0;
-                    kern_return_t rr = mach_vm_read_overwrite(mach_task_self(), (mach_vm_address_t)(start + pos), (mach_vm_size_t)chunk, (mach_vm_address_t)buf, &outsz);
+                    vm_size_t outsz = 0;
+                    kern_return_t rr = vm_read_overwrite(mach_task_self(), (vm_address_t)(start + pos), (vm_size_t)chunk, (vm_address_t)buf, &outsz);
                     if (rr == KERN_SUCCESS && outsz >= 12) {
                         size_t p2 = 0;
                         while (p2 + 12 <= (size_t)outsz && hits < 10) {
