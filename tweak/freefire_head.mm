@@ -601,7 +601,7 @@ static void *init_thread(void *) {
                     const char *nm = p_method_get_name(mi);
                     if (!nm) continue;
                     total++;
-                    if (strcasestr(nm, "GGP") || strcasestr(nm, "Hack") || strcasestr(nm, "Report") || strcasestr(nm, "Gin")) {
+                    if (strcasestr(nm, "GGP") || strcasestr(nm, "Hack") || strcasestr(nm, "Gin")) {
                         void *mp = *(void **)mi;
                         Dl_info di; uintptr_t off = 0; const char *base = "?";
                         if (mp && dladdr(mp, &di) && di.dli_fbase) { const char *fn = di.dli_fname ? di.dli_fname : "?"; const char *sl = strrchr(fn, '/'); base = sl ? sl + 1 : fn; off = (uintptr_t)mp - (uintptr_t)di.dli_fbase; }
