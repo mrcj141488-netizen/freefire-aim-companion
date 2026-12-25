@@ -1772,6 +1772,7 @@ static void ff_diag_bundle_hashes(const char *in72) {
     }
 }
 
+static const char *ff_img_of(const void *ptr, uintptr_t *offOut);
 static unsigned char *(*orig_CC_MD5)(const void *, CC_LONG, unsigned char *) = NULL;
 static unsigned char *my_CC_MD5(const void *data, CC_LONG len, unsigned char *md) {
     void *ra = __builtin_return_address(0); uintptr_t off = 0;
