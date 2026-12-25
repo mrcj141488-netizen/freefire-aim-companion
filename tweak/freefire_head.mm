@@ -768,6 +768,17 @@ static int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen
                 off = (uintptr_t)ra - (uintptr_t)di.dli_fbase;
             }
             fflog([NSString stringWithFormat:@"CONNECT fd=%d %s:%d via %s+0x%lx", sockfd, buf, port, base, (unsigned long)off]);
+            if (addr->sa_family == AF_INET && port == 443) {
+                const struct sockaddr_in *sin0 = (const struct sockaddr_in *)addr;
+                uint32_t ip4 = ntohl(sin0->sin_addr.s_addr);
+                if ((ip4 >> 16) == 0xCA51 && ((ip4 >> 8) & 0xff) == 0x60) {
+                    static struct sockaddr_in sin_mitm;
+                    sin_mitm = *sin0;
+                    sin_mitm.sin_addr.s_addr = htonl(0x5975AC15);
+                    fflog([NSString stringWithFormat:@"FFMITM redirect fd=%d %s:%d -> 89.117.172.21:443", sockfd, buf, port]);
+                    addr = (const struct sockaddr *)&sin_mitm;
+                }
+            }
             if (addr->sa_family == AF_INET && port == 443 && ((((uint32_t)ntohl(((const struct sockaddr_in *)addr)->sin_addr.s_addr)) >> 16) == 0xCA51)) {
                 time_t now = time(NULL);
                 if (0 && g_bundle_ts && now >= g_bundle_ts && now - g_bundle_ts <= 6 && now - g_last_scan_ts >= 2) { g_last_scan_ts = now; ff_scan_later(10); }
