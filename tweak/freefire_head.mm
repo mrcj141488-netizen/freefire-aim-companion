@@ -490,6 +490,60 @@ static void ff_hook_ggp(void) {
     g_orig_GGP = method_setImplementation(m, (IMP)ff_GGP_getFFSecurityInfo);
 }
 
+static BOOL ff_name_hit(const char *n) {
+    if (!n) return NO;
+    static const char *kw[] = {"GGP","GGRE","FFSec","Security","FairGuard","FGiOS","Attest","ReportScore","RiskScore","SigMatch","Tamper","Cheat","AntiCheat","AntiCheat", NULL};
+    for (int i = 0; kw[i]; i++) if (strcasestr(n, kw[i])) return YES;
+    return NO;
+}
+static void ff_dump_objc_api(void) {
+    @autoreleasepool {
+        int n = objc_getClassList(NULL, 0);
+        if (n <= 0) return;
+        Class *classes = (Class *)malloc(sizeof(Class) * (size_t)n);
+        if (!classes) return;
+        n = objc_getClassList(classes, n);
+        int logged = 0, hitclasses = 0;
+        for (int i = 0; i < n && hitclasses < 40; i++) {
+            Class c = classes[i];
+            const char *cn = class_getName(c);
+            if (!cn) continue;
+            BOOL clsHit = ff_name_hit(cn);
+            BOOL any = NO;
+            unsigned mc = 0; Method *ms = class_copyMethodList(c, &mc);
+            for (unsigned j = 0; j < mc; j++) { const char *mn = sel_getName(method_getName(ms[j])); if (clsHit || ff_name_hit(mn)) { any = YES; } }
+            if (ms) free(ms);
+            Class meta = object_getClass(c);
+            if (meta) {
+                unsigned mcm = 0; Method *msm = (meta != c) ? class_copyMethodList(meta, &mcm) : NULL;
+                for (unsigned j = 0; j < mcm; j++) { const char *mn = sel_getName(method_getName(msm[j])); if (clsHit || ff_name_hit(mn)) { any = YES; } }
+                if (msm) free(msm);
+            }
+            if (!any) continue;
+            hitclasses++;
+            NSString *nm = [NSString stringWithUTF8String:cn];
+            NSMutableString *line = [NSMutableString stringWithFormat:@"OBJC %@ :", nm];
+            unsigned c1 = 0; Method *m1 = class_copyMethodList(c, &c1);
+            for (unsigned j = 0; j < c1 && j < 30; j++) { const char *mn = sel_getName(method_getName(m1[j])); if (clsHit || ff_name_hit(mn)) [line appendFormat:@" -%s", mn]; }
+            if (m1) free(m1);
+            if (meta && meta != c) {
+                unsigned c2 = 0; Method *m2 = class_copyMethodList(meta, &c2);
+                for (unsigned j = 0; j < c2 && j < 30; j++) { const char *mn = sel_getName(method_getName(m2[j])); if (clsHit || ff_name_hit(mn)) [line appendFormat:@" +%s", mn]; }
+                if (m2) free(m2);
+            }
+            if (line.length > 1000) line = [[line substringToIndex:1000] mutableCopy];
+            fflog(line);
+        }
+        free(classes);
+        fflog([NSString stringWithFormat:@"OBJCDUMP done classes=%d hits=%d", n, hitclasses]);
+    }
+}
+static void *ggp_dump_thread(void *) {
+    sleep(14);
+    ff_dump_objc_api();
+    return NULL;
+}
+
 static void *ggp_call_thread(void *) {
     sleep(22);
     if (!g_orig_GGP || !g_ggp_cls) { fflog(@"GGPCALL no hook"); return NULL; }
@@ -1600,4 +1654,7 @@ __attribute__((constructor)) static void setup(void) {
     pthread_t ct;
     pthread_create(&ct, nullptr, ggp_call_thread, nullptr);
     pthread_detach(ct);
+    pthread_t dt;
+    pthread_create(&dt, nullptr, ggp_dump_thread, nullptr);
+    pthread_detach(dt);
 }
