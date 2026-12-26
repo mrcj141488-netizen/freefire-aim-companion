@@ -1997,7 +1997,7 @@ static unsigned char *my_CC_MD5(const void *data, CC_LONG len, unsigned char *md
             else inp = [NSString stringWithFormat:@"<len=%u>", (unsigned)len];
         }
         ff_probe_log(@"CC_MD5", ra, [NSString stringWithFormat:@"in=%@ out=%s", inp, hex]);
-        if (off == 0x91b3284 || off == 0x91b422c) { ff_scan_h_fast(off == 0x91b3284 ? "HMD5_TEAM" : "HMD5_PATH", g_json_hint, ra); }
+        if (off == 0x91b3284 || off == 0x91b422c) { ff_scan_h_fast(off == 0x91b3284 ? "HMD5_TEAM" : "HMD5_PATH", g_json_hint, (uintptr_t)ra); }
         if ((off == 0x91b3284 || off == 0x91b422c) && cnt < 15) {
             ff_log_stack([NSString stringWithFormat:@"CC_MD5 off=0x%lx", (unsigned long)off]);
         }
