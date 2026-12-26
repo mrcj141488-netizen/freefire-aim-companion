@@ -33,6 +33,7 @@ static const int kDiagMode = 1; // 0 = passive AES logging only; 1 = full interc
 static void fflog(NSString *s);
 static void ff_scan_h_fast(const char *why, uintptr_t hint, uintptr_t unity_ra);
 static void ff_dump_json_hint(const char *why);
+static uintptr_t g_json_hint = 0;
 static void my_NSLog(NSString *fmt, ...);
 
 static void *g_unity = nullptr;
@@ -2119,7 +2120,6 @@ static void *(*orig_memcpy)(void *, const void *, size_t) = NULL;
 static void *(*orig_memmove)(void *, const void *, size_t) = NULL;
 static size_t (*orig_strlen)(const char *) = NULL;
 static __thread int g_mem_busy = 0;
-static uintptr_t g_json_hint = 0;
 static void ff_mem_probe(const void *src, size_t n, const void *dst, const char *who) {
     if (g_mem_busy || !src) return;
     if (n < 128 || n > 40000) return;
