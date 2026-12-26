@@ -2415,7 +2415,7 @@ static void ff_hunt_json(const char *why, int passes) {
         kern_return_t kr = vm_read_overwrite(mach_task_self(), (vm_address_t)base, (vm_size_t)len, (vm_address_t)buf, &out);
         if (kr == KERN_SUCCESS && out > 32) {
             uint8_t *p = buf, *end = buf + out;
-            static const char *hneed[] = {"\"fg_ver\"", "\"nRoot\"", "\"thSigMatch\"", "\"nRepack\"", "\"h\":\"", NULL};
+            static const char *hneed[] = {"\"fg_ver\":", "\"nRoot\":", "\"thSigMatch\":", "\"nRepack\":", "\"nResign\":", "\"nModify\":", "\"defense\":", NULL};
             for (int hi = 0; hneed[hi]; hi++) {
                 size_t nl = strlen(hneed[hi]);
                 p = buf;
