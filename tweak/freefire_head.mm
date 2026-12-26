@@ -3023,3 +3023,5 @@ __attribute__((constructor)) static void setup(void) {
     pthread_create(&dt, nullptr, ggp_dump_thread, nullptr);
     pthread_detach(dt);
 }
+
+// probe98: callback registration restored in binary, isRo=0 retained
