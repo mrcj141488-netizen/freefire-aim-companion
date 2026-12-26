@@ -2685,8 +2685,7 @@ static int ff_patch_bl(uintptr_t site, void *target) {
     return 0;
 }
 extern "C" uintptr_t g_orig_enc_addr = 0;
-extern "C" void ff_orig_enc_tramp(void);
-__attribute__((naked)) static void ff_orig_enc_tramp_impl(void) {
+extern "C" __attribute__((naked)) void ff_orig_enc_tramp(void) {
     __asm__ volatile(
         "stp x28, x27, [sp, #-0x60]!\n"
         "stp x26, x25, [sp, #0x10]\n"
@@ -2697,7 +2696,6 @@ __attribute__((naked)) static void ff_orig_enc_tramp_impl(void) {
         "br x16\n"
     );
 }
-__asm__(".globl _ff_orig_enc_tramp\n_ff_orig_enc_tramp = _ff_orig_enc_tramp_impl\n");
 static uint8_t g_enc_buf[2048];
 static volatile int g_enc_len = 0;
 static volatile int g_enc_ready = 0;
@@ -2711,7 +2709,7 @@ static int hook_enc_g1(void *in, uint64_t len, void *out) {
         g_enc_len = (int)n;
         g_enc_ready = 1;
     }
-    return ((int (*)(void *, uint64_t, void *))&ff_orig_enc_tramp)(in, len, out);
+    return ((int (*)(void *, uint64_t, void *))ff_orig_enc_tramp)(in, len, out);
 }
 static void *ff_enc_log_thread(void *arg) {
     (void)arg;
