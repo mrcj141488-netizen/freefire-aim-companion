@@ -2263,7 +2263,7 @@ static void ff_big_cpy_probe(void *dst, const void *src, size_t n, void *ra, con
         const char *sl = strrchr(di.dli_fname, '/'); img = sl ? sl + 1 : di.dli_fname;
         off = (uintptr_t)ra - (uintptr_t)di.dli_fbase;
     }
-    int is_fg = (strstr(img, "UnityFramework") && off >= 0x8e00000);
+    int is_fg = (strstr(img, "UnityFramework") && off >= 0x8e00000 && off < 0x9a00000);
     if (!is_fg) return;
     static int cnt = 0, scnt = 0;
     const uint8_t *s = (const uint8_t *)src;
