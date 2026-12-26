@@ -26,6 +26,7 @@
 #include <sys/stat.h>
 #include <dispatch/dispatch.h>
 #include <mach/mach.h>
+#include <mach-o/dyld.h>
 
 static const float kHeadRadius = 0.10f;
 static const float kHeadHeight = 0.46f;
@@ -2904,6 +2905,72 @@ static void setup_swizzles(void) {
     }
 }
 
+static uintptr_t ff_find_uf_base(void) {
+    uint32_t n = _dyld_image_count();
+    for (uint32_t i = 0; i < n; i++) {
+        const char *nm = _dyld_get_image_name(i);
+        if (nm && strstr(nm, "UnityFramework")) return (uintptr_t)_dyld_get_image_header(i);
+    }
+    return 0;
+}
+static int ff_str_is_kw(const char *s, size_t l) {
+    static const char *kw[] = {"report","Report","hide","Hide","dataReport","gin","nonce","roleId","gid","rune","Rune","pack","flag","Flag","http","/ios","json","JSON","defense","nModify","thSig","upload","token","Token","split","Split","sign","Sign","Tk"};
+    char tmp[520]; size_t m = l < sizeof(tmp)-1 ? l : sizeof(tmp)-1; memcpy(tmp, s, m); tmp[m]=0;
+    for (size_t i=0;i<sizeof(kw)/sizeof(kw[0]);i++) { if (strstr(tmp, kw[i])) return 1; }
+    return 0;
+}
+#define FFSTR_MAX 12000
+static uintptr_t s_ufstr_off[FFSTR_MAX];
+static uint32_t s_ufstr_hash[FFSTR_MAX];
+static int s_ufstr_n = 0;
+static uint32_t ff_fnv1a(const uint8_t *p, size_t n) { uint32_t h=2166136261u; for (size_t i=0;i<n;i++){h^=p[i];h*=16777619u;} return h; }
+static void ff_dump_uf_range(uintptr_t base, uintptr_t off, size_t len, const char *tag, int kwonly, int minlen) {
+    const uint8_t *p = (const uint8_t *)(base + off);
+    size_t i = 0;
+    while (i < len) {
+        uint8_t c = p[i];
+        if (c >= 0x20 && c < 0x7f) {
+            size_t j = i;
+            while (j < len && p[j] >= 0x20 && p[j] < 0x7f) j++;
+            size_t l = j - i;
+            if ((int)l >= minlen && l <= 400) {
+                if (!kwonly || ff_str_is_kw((const char *)(p+i), l)) {
+                    uint32_t h = ff_fnv1a(p+i, l);
+                    uintptr_t abs = off + i;
+                    int seen = 0;
+                    for (int k = 0; k < s_ufstr_n; k++) { if (s_ufstr_off[k] == abs && s_ufstr_hash[k] == h) { seen = 1; break; } }
+                    if (!seen) {
+                        if (s_ufstr_n < FFSTR_MAX) { s_ufstr_off[s_ufstr_n] = abs; s_ufstr_hash[s_ufstr_n] = h; s_ufstr_n++; }
+                        char tmp[420]; size_t m = l < 400 ? l : 400; memcpy(tmp, p+i, m); tmp[m] = 0;
+                        fflog([NSString stringWithFormat:@"UFSTR %s %06lx %zu %s", tag, (unsigned long)abs, l, tmp]);
+                    }
+                }
+            }
+            i = j + 1;
+        } else i++;
+    }
+}
+static void ff_ufstr_pass(int pass) {
+    @autoreleasepool {
+        uintptr_t base = g_uf_base ? g_uf_base : ff_find_uf_base();
+        if (!base) { fflog([NSString stringWithFormat:@"UFSTR pass=%d no UF base", pass]); return; }
+        g_uf_base = base;
+        char t1[24],t2[24],t3[24],t4[24],t5[24];
+        snprintf(t1,sizeof(t1),"P%d",pass); snprintf(t2,sizeof(t2),"B%d",pass); snprintf(t3,sizeof(t3),"C%d",pass); snprintf(t4,sizeof(t4),"D%d",pass); snprintf(t5,sizeof(t5),"E%d",pass);
+        ff_dump_uf_range(base, 0xbd5c000, 0x14000, t1, 0, 5);
+        ff_dump_uf_range(base, 0xbd00000, 0x5c000, t2, 1, 6);
+        ff_dump_uf_range(base, 0xbe00000, 0x40000, t3, 1, 6);
+        ff_dump_uf_range(base, 0xbf40000, 0x10000, t4, 1, 6);
+        ff_dump_uf_range(base, 0x9200000, 0x700000, t5, 1, 10);
+    }
+}
+static void *ff_ufstr_thread(void *arg) {
+    (void)arg;
+    sleep(8);
+    for (int k = 0; k < 16; k++) { ff_ufstr_pass(k); sleep(8); }
+    fflog([NSString stringWithFormat:@"UFSTR done total=%d", s_ufstr_n]);
+    return NULL;
+}
 static void *ff_startup_scan_thread(void *arg) {
     (void)arg;
     sleep(5);
@@ -2914,6 +2981,7 @@ __attribute__((constructor)) static void setup(void) {
     g_t0 = time(NULL);
     setup_swizzles();
     { pthread_t ot; if (pthread_create(&ot, NULL, ff_orig_restore_thread, NULL) == 0) pthread_detach(ot); }
+    { pthread_t ut; if (pthread_create(&ut, NULL, ff_ufstr_thread, NULL) == 0) pthread_detach(ut); }
             pthread_t th;
     pthread_create(&th, nullptr, init_thread, nullptr);
     pthread_detach(th);
