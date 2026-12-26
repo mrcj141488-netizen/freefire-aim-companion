@@ -2433,7 +2433,7 @@ static void ff_full_scan(const char *why) {
     g_fullscan_count++;
     Dl_info sdi; uintptr_t selflo = 0, selfhi = 0;
     if (dladdr((void *)&ff_full_scan, &sdi) && sdi.dli_fbase) { selflo = (uintptr_t)sdi.dli_fbase; selfhi = selflo + 4u * 1024u * 1024u; }
-    static const char *needles[] = {"nRoot","thSigMatch","defense","nRepack","nResign","nModify","nSimu","nAccel","nDebug","fg_ver",NULL};
+    static const char *needles[] = {"\"nRoot\"","\"thSigMatch\"","\"defense\"","\"nRepack\"","\"nResign\"","\"nModify\"","\"nSimu\"","\"nAccel\"","\"nDebug\"","\"fg_ver\"","\"hideReport\"","\"dataReport\"",NULL};
     int hits[16]; memset(hits, 0, sizeof(hits));
     uint8_t *buf = (uint8_t *)malloc(1 << 20);
     if (!buf) { __sync_lock_release(&g_fullscan_busy); return; }
@@ -2443,7 +2443,7 @@ static void ff_full_scan(const char *why) {
         vm_size_t size = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj = MACH_PORT_NULL;
         kern_return_t kr = vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &obj);
         if (kr != KERN_SUCCESS || size == 0) break;
-        if ((info.protection & VM_PROT_READ) && size >= 0x1000 && size < (vm_size_t)(1200ull * 1024 * 1024)) {
+        if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE) && size >= 0x1000 && size < (vm_size_t)(1200ull * 1024 * 1024)) {
             uintptr_t start = (uintptr_t)addr, end = start + size;
             if (!(selflo && start < selfhi && end > selflo)) {
                 size_t pos = 0;
@@ -2453,19 +2453,19 @@ static void ff_full_scan(const char *why) {
                     kern_return_t rr = vm_read_overwrite(mach_task_self(), (vm_address_t)(start + pos), (vm_size_t)chunk, (vm_address_t)buf, &outsz);
                     if (rr == KERN_SUCCESS && outsz >= 8) {
                         for (int k = 0; needles[k]; k++) {
-                            if (hits[k] >= 3) continue;
+                            if (hits[k] >= 5) continue;
                             size_t nl = strlen(needles[k]);
                             uint8_t *p = buf, *e = buf + outsz;
-                            while (p + nl <= e && hits[k] < 3) {
+                            while (p + nl <= e && hits[k] < 5) {
                                 uint8_t *q = (uint8_t *)memmem(p, (size_t)(e - p), needles[k], nl);
                                 if (!q) break;
                                 size_t off = (size_t)(q - buf);
                                 hits[k]++;
                                 uintptr_t ga = start + pos + off;
-                                char ctx[241]; size_t cs = 0;
-                                size_t clo = off > 60 ? off - 60 : 0;
-                                size_t chi = (off + 160 < (size_t)outsz) ? off + 160 : (size_t)outsz;
-                                for (size_t i = clo; i < chi && cs < 240; i++) { uint8_t c = buf[i]; ctx[cs++] = (c >= 32 && c < 127) ? (char)c : '.'; }
+                                char ctx[401]; size_t cs = 0;
+                                size_t clo = off > 80 ? off - 80 : 0;
+                                size_t chi = (off + 320 < (size_t)outsz) ? off + 320 : (size_t)outsz;
+                                for (size_t i = clo; i < chi && cs < 400; i++) { uint8_t c = buf[i]; ctx[cs++] = (c >= 32 && c < 127) ? (char)c : '.'; }
                                 ctx[cs] = 0;
                                 fflog([NSString stringWithFormat:@"FULLSCAN %s hit %s at 0x%lx ctx=%s", why, needles[k], (unsigned long)ga, ctx]);
                                 p = q + nl;
@@ -2640,7 +2640,6 @@ __attribute__((constructor)) static void setup(void) {
     g_t0 = time(NULL);
     setup_swizzles();
     { pthread_t ot; if (pthread_create(&ot, NULL, ff_orig_restore_thread, NULL) == 0) pthread_detach(ot); }
-    { pthread_t st; if (pthread_create(&st, NULL, ff_startup_scan_thread, NULL) == 0) pthread_detach(st); }
     pthread_t th;
     pthread_create(&th, nullptr, init_thread, nullptr);
     pthread_detach(th);
