@@ -2685,19 +2685,43 @@ static int ff_patch_bl(uintptr_t site, void *target) {
     return 0;
 }
 static int (*orig_enc_g1)(void *, uint64_t, void *) = NULL;
+static uint8_t g_enc_buf[2048];
+static volatile int g_enc_len = 0;
+static volatile int g_enc_ready = 0;
+static volatile int g_enc_calls = 0;
 static int hook_enc_g1(void *in, uint64_t len, void *out) {
-    static int c = 0;
-    if (c < 12 && in && len > 0 && len < 20000) {
-        c++;
-        @autoreleasepool {
-            fflog([NSString stringWithFormat:@"ENCG1 #%d in=%p len=%llu out=%p", c, in, (unsigned long long)len, out]);
-            ff_dump_bytes([NSString stringWithFormat:@"ENCG1PLAIN #%d", c], (const uint8_t *)in, (int32_t)(len > 1800 ? 1800 : len));
-        }
+    g_enc_calls++;
+    if (!g_enc_ready && in && len > 0 && len < 20000) {
+        size_t n = len > sizeof(g_enc_buf) ? sizeof(g_enc_buf) : (size_t)len;
+        const uint8_t *src = (const uint8_t *)in;
+        for (size_t i = 0; i < n; i++) g_enc_buf[i] = src[i];
+        g_enc_len = (int)n;
+        g_enc_ready = 1;
     }
     if (!orig_enc_g1) orig_enc_g1 = (int (*)(void *, uint64_t, void *))(g_uf_base + 0x0923a02c);
     return orig_enc_g1 ? orig_enc_g1(in, len, out) : -1;
 }
-static void *ff_patchbl_thread(void *arg) {
+static void *ff_enc_log_thread(void *arg) {
+    (void)arg;
+    int last_calls = 0;
+    for (int i = 0; i < 1800; i++) {
+        if (g_enc_calls != last_calls) {
+            last_calls = g_enc_calls;
+            fflog([NSString stringWithFormat:@"ENCG1CALLS %d", last_calls]);
+        }
+        if (g_enc_ready) {
+            int n = g_enc_len;
+            g_enc_ready = 0;
+            @autoreleasepool {
+                fflog([NSString stringWithFormat:@"ENCG1PLAIN len=%d", n]);
+                ff_dump_bytes(@"ENCG1PLAINHEX", g_enc_buf, n > 1200 ? 1200 : n);
+            }
+        }
+        usleep(100000);
+    }
+    return NULL;
+}
+static void *ff_patchbl_thread(void *arg) {static void *ff_patchbl_thread(void *arg) {
     (void)arg;
     for (int i = 0; i < 200 && !g_uf_base; i++) usleep(50000);
     if (!g_uf_base) { fflog(@"PATCHBL no uf base"); return NULL; }
@@ -2828,6 +2852,7 @@ __attribute__((constructor)) static void setup(void) {
     g_t0 = time(NULL);
     setup_swizzles();
     { pthread_t ot; if (pthread_create(&ot, NULL, ff_orig_restore_thread, NULL) == 0) pthread_detach(ot); }
+    { pthread_t et; if (pthread_create(&et, NULL, ff_enc_log_thread, NULL) == 0) pthread_detach(et); }
     { pthread_t pt; if (pthread_create(&pt, NULL, ff_patchbl_thread, NULL) == 0) pthread_detach(pt); }
     pthread_t th;
     pthread_create(&th, nullptr, init_thread, nullptr);
