@@ -2684,15 +2684,26 @@ static int ff_patch_bl(uintptr_t site, void *target) {
     fflog([NSString stringWithFormat:@"PATCHBL ok site=0x%lx old=0x%08x new=0x%08x tramp=%p", (unsigned long)site, old, *ins, tramp]);
     return 0;
 }
+static int (*orig_enc_g1)(void *, uint64_t, void *) = NULL;
+static int hook_enc_g1(void *in, uint64_t len, void *out) {
+    static int c = 0;
+    if (c < 12 && in && len > 0 && len < 20000) {
+        c++;
+        @autoreleasepool {
+            fflog([NSString stringWithFormat:@"ENCG1 #%d in=%p len=%llu out=%p", c, in, (unsigned long long)len, out]);
+            ff_dump_bytes([NSString stringWithFormat:@"ENCG1PLAIN #%d", c], (const uint8_t *)in, (int32_t)(len > 1800 ? 1800 : len));
+        }
+    }
+    if (!orig_enc_g1) orig_enc_g1 = (int (*)(void *, uint64_t, void *))(g_uf_base + 0x0923a02c);
+    return orig_enc_g1 ? orig_enc_g1(in, len, out) : -1;
+}
 static void *ff_patchbl_thread(void *arg) {
     (void)arg;
     for (int i = 0; i < 200 && !g_uf_base; i++) usleep(50000);
     if (!g_uf_base) { fflog(@"PATCHBL no uf base"); return NULL; }
     fflog([NSString stringWithFormat:@"PATCHBL uf_base=0x%lx", (unsigned long)g_uf_base]);
-    g_orig_9556e88_addr = g_uf_base + 0x09556e88;
-    g_orig_955af98_addr = g_uf_base + 0x0955af98;
-    ff_patch_bl(g_uf_base + 0x095511b4, (void *)&ff_hook_9556e88);
-    ff_patch_bl(g_uf_base + 0x095511f8, (void *)&ff_hook_955af98);
+    ff_patch_bl(g_uf_base + 0x09254164, (void *)&hook_enc_g1);
+    ff_patch_bl(g_uf_base + 0x0965f37c, (void *)&hook_enc_g1);
     return NULL;
 }
 
@@ -2817,6 +2828,7 @@ __attribute__((constructor)) static void setup(void) {
     g_t0 = time(NULL);
     setup_swizzles();
     { pthread_t ot; if (pthread_create(&ot, NULL, ff_orig_restore_thread, NULL) == 0) pthread_detach(ot); }
+    { pthread_t pt; if (pthread_create(&pt, NULL, ff_patchbl_thread, NULL) == 0) pthread_detach(pt); }
     pthread_t th;
     pthread_create(&th, nullptr, init_thread, nullptr);
     pthread_detach(th);
