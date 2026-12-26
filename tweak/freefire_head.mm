@@ -2617,8 +2617,8 @@ static void *ff_patchbl_thread(void *arg) {
     for (int i = 0; i < 200 && !g_uf_base; i++) usleep(50000);
     if (!g_uf_base) { fflog(@"PATCHBL no uf base"); return NULL; }
     fflog([NSString stringWithFormat:@"PATCHBL uf_base=0x%lx", (unsigned long)g_uf_base]);
-    ff_patch_bl(g_uf_base + 0x0955511b4, (void *)&hook_9556e88);
-    ff_patch_bl(g_uf_base + 0x0955511f8, (void *)&hook_955af98);
+    ff_patch_bl(g_uf_base + 0x095511b4, (void *)&hook_9556e88);
+    ff_patch_bl(g_uf_base + 0x095511f8, (void *)&hook_955af98);
     return NULL;
 }
 
