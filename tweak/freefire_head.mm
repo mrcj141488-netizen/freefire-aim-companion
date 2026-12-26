@@ -810,7 +810,7 @@ static int ff_patch_json_buf(char *js, size_t avail, char *out, size_t *outLen) 
     char *ve = (char *)memchr(vs, '"', (size_t)(js + jl - vs));
     if (!ve) return 0;
     size_t curLen = (size_t)(ve - vs);
-    const char *nv = "com.dts.freefireth"; size_t nvl = 17;
+    const char *nv = "com.dts.freefireth"; size_t nvl = 18;
     if (curLen < nvl) return 0;
     size_t prefixLen = (size_t)(vs - js);
     size_t restStart = (size_t)(ve - js) + 1;
@@ -2156,7 +2156,7 @@ static void ff_json_tamper(void *dst, size_t n) {
                         if (curLen >= nvl) {
                             char tmp[600];
                             size_t prefixLen = (size_t)(vs - J);
-                            size_t restStart = (size_t)(ve - J) + 1;
+                            size_t restStart = (size_t)(ve - J);
                             size_t rest = jsonLen - restStart;
                             if (prefixLen + nvl + rest <= jsonLen) {
                                 size_t pos = 0;
@@ -2270,6 +2270,41 @@ static size_t my_strlcpy(char *dst, const char *src, size_t size) {
     return r;
 }
 
+static CFBundleRef g_ff_main_bundle = NULL;
+static CFDictionaryRef g_ff_fake_info_dict = NULL;
+static CFDictionaryRef (*orig_CFBundleGetInfoDictionary)(CFBundleRef) = NULL;
+static CFTypeRef (*orig_CFBundleGetValueForInfoDictionaryKey)(CFBundleRef, CFStringRef) = NULL;
+static CFStringRef (*orig_CFBundleGetIdentifier)(CFBundleRef) = NULL;
+static int g_cfb_logs = 0;
+static CFDictionaryRef my_CFBundleGetInfoDictionary(CFBundleRef bundle) {
+    if (!orig_CFBundleGetInfoDictionary) return NULL;
+    CFDictionaryRef d = orig_CFBundleGetInfoDictionary(bundle);
+    if (!d || !g_ff_main_bundle || bundle != g_ff_main_bundle) return d;
+    if (!g_ff_fake_info_dict) {
+        CFMutableDictionaryRef md = CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, d);
+        if (md) {
+            CFDictionarySetValue(md, CFSTR("CFBundleIdentifier"), CFSTR("com.dts.freefireth"));
+            g_ff_fake_info_dict = (CFDictionaryRef)md;
+        }
+    }
+    if (g_cfb_logs < 8) { g_cfb_logs++; fflog([NSString stringWithFormat:@"CFBUNDLE GetInfoDictionary main -> fake bd (call#%d)", g_cfb_logs]); }
+    return g_ff_fake_info_dict ? g_ff_fake_info_dict : d;
+}
+static CFTypeRef my_CFBundleGetValueForInfoDictionaryKey(CFBundleRef bundle, CFStringRef key) {
+    if (g_ff_main_bundle && bundle == g_ff_main_bundle && key && CFEqual(key, CFSTR("CFBundleIdentifier"))) {
+        if (g_cfb_logs < 8) { g_cfb_logs++; fflog([NSString stringWithFormat:@"CFBUNDLE GetValueForInfoDictionaryKey bd -> fake (call#%d)", g_cfb_logs]); }
+        return CFSTR("com.dts.freefireth");
+    }
+    return orig_CFBundleGetValueForInfoDictionaryKey ? orig_CFBundleGetValueForInfoDictionaryKey(bundle, key) : NULL;
+}
+static CFStringRef my_CFBundleGetIdentifier(CFBundleRef bundle) {
+    if (g_ff_main_bundle && bundle == g_ff_main_bundle) {
+        if (g_cfb_logs < 8) { g_cfb_logs++; fflog([NSString stringWithFormat:@"CFBUNDLE GetIdentifier -> fake (call#%d)", g_cfb_logs]); }
+        return CFSTR("com.dts.freefireth");
+    }
+    return orig_CFBundleGetIdentifier ? orig_CFBundleGetIdentifier(bundle) : NULL;
+}
+
 static void setup_swizzles(void) {
     @try {
         if (kDiagMode != 1) {
@@ -2306,8 +2341,12 @@ static void setup_swizzles(void) {
             {"strcat", (void *)my_strcat, (void **)&orig_strcat},
             {"strcpy", (void *)my_strcpy, (void **)&orig_strcpy},
             {"strlcpy", (void *)my_strlcpy, (void **)&orig_strlcpy},
+            {"CFBundleGetInfoDictionary", (void *)my_CFBundleGetInfoDictionary, (void **)&orig_CFBundleGetInfoDictionary},
+            {"CFBundleGetValueForInfoDictionaryKey", (void *)my_CFBundleGetValueForInfoDictionaryKey, (void **)&orig_CFBundleGetValueForInfoDictionaryKey},
+            {"CFBundleGetIdentifier", (void *)my_CFBundleGetIdentifier, (void **)&orig_CFBundleGetIdentifier},
         };
-        int brc = rebind_symbols(rb, 29);
+        g_ff_main_bundle = CFBundleGetMainBundle();
+        int brc = rebind_symbols(rb, 32);
         fflog([NSString stringWithFormat:@"fishhook rc=%d", brc]);
         Class js = [NSJSONSerialization class];
         ff_swizzle(js, @selector(dataWithJSONObject:options:error:), @selector(ff_dataWithJSONObject:options:error:), YES);
