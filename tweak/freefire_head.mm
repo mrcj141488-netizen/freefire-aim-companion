@@ -2684,7 +2684,20 @@ static int ff_patch_bl(uintptr_t site, void *target) {
     fflog([NSString stringWithFormat:@"PATCHBL ok site=0x%lx old=0x%08x new=0x%08x tramp=%p", (unsigned long)site, old, *ins, tramp]);
     return 0;
 }
-static int (*orig_enc_g1)(void *, uint64_t, void *) = NULL;
+extern "C" uintptr_t g_orig_enc_addr = 0;
+extern "C" void ff_orig_enc_tramp(void);
+__attribute__((naked)) static void ff_orig_enc_tramp_impl(void) {
+    __asm__ volatile(
+        "stp x28, x27, [sp, #-0x60]!\n"
+        "stp x26, x25, [sp, #0x10]\n"
+        "stp x24, x23, [sp, #0x20]\n"
+        "stp x22, x21, [sp, #0x30]\n"
+        "adrp x16, _g_orig_enc_addr@PAGE\n"
+        "ldr x16, [x16, _g_orig_enc_addr@PAGEOFF]\n"
+        "br x16\n"
+    );
+}
+__asm__(".globl _ff_orig_enc_tramp\n_ff_orig_enc_tramp = _ff_orig_enc_tramp_impl\n");
 static uint8_t g_enc_buf[2048];
 static volatile int g_enc_len = 0;
 static volatile int g_enc_ready = 0;
@@ -2698,8 +2711,7 @@ static int hook_enc_g1(void *in, uint64_t len, void *out) {
         g_enc_len = (int)n;
         g_enc_ready = 1;
     }
-    if (!orig_enc_g1) orig_enc_g1 = (int (*)(void *, uint64_t, void *))(g_uf_base + 0x0923a02c);
-    return orig_enc_g1 ? orig_enc_g1(in, len, out) : -1;
+    return ((int (*)(void *, uint64_t, void *))&ff_orig_enc_tramp)(in, len, out);
 }
 static void *ff_enc_log_thread(void *arg) {
     (void)arg;
@@ -2725,9 +2737,21 @@ static void *ff_patchbl_thread(void *arg) {
     (void)arg;
     for (int i = 0; i < 200 && !g_uf_base; i++) usleep(50000);
     if (!g_uf_base) { fflog(@"PATCHBL no uf base"); return NULL; }
-    fflog([NSString stringWithFormat:@"PATCHBL uf_base=0x%lx", (unsigned long)g_uf_base]);
-    ff_patch_bl(g_uf_base + 0x09254164, (void *)&hook_enc_g1);
-    ff_patch_bl(g_uf_base + 0x0965f37c, (void *)&hook_enc_g1);
+    uintptr_t fn = g_uf_base + 0x0923a02c;
+    g_orig_enc_addr = fn + 0x10;
+    uintptr_t page = fn & ~(uintptr_t)0x3FFF;
+    kern_return_t kr = vm_protect(mach_task_self(), (vm_address_t)page, 0x4000, 0, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+    if (kr != KERN_SUCCESS) {
+        kr = vm_protect(mach_task_self(), (vm_address_t)page, 0x4000, 0, VM_PROT_READ | VM_PROT_WRITE);
+    }
+    if (kr != KERN_SUCCESS) { fflog([NSString stringWithFormat:@"PATCHFN vm_protect fail fn=0x%lx kr=%d", (unsigned long)fn, (int)kr]); return NULL; }
+    uint32_t *ins = (uint32_t *)fn;
+    fflog([NSString stringWithFormat:@"PATCHFN fn=0x%lx old=%08x %08x %08x %08x", (unsigned long)fn, ins[0], ins[1], ins[2], ins[3]]);
+    ins[0] = 0x58000050;
+    ins[1] = 0xD61F0200;
+    *(uint64_t *)(ins + 2) = (uint64_t)&hook_enc_g1;
+    __builtin___clear_cache((char *)page, (char *)page + 0x4000);
+    fflog([NSString stringWithFormat:@"PATCHFN ok fn=0x%lx hook=%p orig=%lx", (unsigned long)fn, (void *)&hook_enc_g1, (unsigned long)g_orig_enc_addr]);
     return NULL;
 }
 
