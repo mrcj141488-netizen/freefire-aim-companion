@@ -31,6 +31,8 @@ static const float kHeadRadius = 0.10f;
 static const float kHeadHeight = 0.46f;
 static const int kDiagMode = 1; // 0 = passive AES logging only; 1 = full intercept/block bypass
 static void fflog(NSString *s);
+static void ff_scan_h_fast(const char *why, uintptr_t hint, uintptr_t unity_ra);
+static void ff_dump_json_hint(const char *why);
 static void my_NSLog(NSString *fmt, ...);
 
 static void *g_unity = nullptr;
@@ -1367,6 +1369,8 @@ static void ff_ms_check(NSString *s) {
             fflog([NSString stringWithFormat:@"BODY %@ len=%lu %@", self.URL.absoluteString ?: @"?", (unsigned long)body.length, s]);
         }
         if ([u containsString:@"gin.freefiremobile.com"]) {
+            ff_scan_h_fast("BODY", g_json_hint, 0);
+            ff_dump_json_hint("BODY");
             ff_dump_nsdata(self.URL.path ?: @"?", body);
             ff_log_stack([NSString stringWithFormat:@"GINBODY %@", self.URL.path ?: @"?"]);
         } else if ([u containsString:@"CheckHackBehavior"]) {
@@ -1992,7 +1996,7 @@ static unsigned char *my_CC_MD5(const void *data, CC_LONG len, unsigned char *md
             else inp = [NSString stringWithFormat:@"<len=%u>", (unsigned)len];
         }
         ff_probe_log(@"CC_MD5", ra, [NSString stringWithFormat:@"in=%@ out=%s", inp, hex]);
-        if (off == 0x91b3284 || off == 0x91b422c) { ff_kick_scan_loop(30, "HMD5"); }
+        if (off == 0x91b3284 || off == 0x91b422c) { ff_scan_h_fast(off == 0x91b3284 ? "HMD5_TEAM" : "HMD5_PATH", g_json_hint, ra); }
         if ((off == 0x91b3284 || off == 0x91b422c) && cnt < 15) {
             ff_log_stack([NSString stringWithFormat:@"CC_MD5 off=0x%lx", (unsigned long)off]);
         }
@@ -2115,6 +2119,7 @@ static void *(*orig_memcpy)(void *, const void *, size_t) = NULL;
 static void *(*orig_memmove)(void *, const void *, size_t) = NULL;
 static size_t (*orig_strlen)(const char *) = NULL;
 static __thread int g_mem_busy = 0;
+static uintptr_t g_json_hint = 0;
 static void ff_mem_probe(const void *src, size_t n, const void *dst, const char *who) {
     if (g_mem_busy || !src) return;
     if (n < 128 || n > 40000) return;
@@ -2124,6 +2129,7 @@ static void ff_mem_probe(const void *src, size_t n, const void *dst, const char 
     const uint8_t *s = (const uint8_t *)src;
     if (memmem(s, n, "\"thSigMatch\"", 12) || memmem(s, n, "\"nRoot\"", 7) || memmem(s, n, "hideReport", 10) || memmem(s, n, "\"jb\"", 4) || memmem(s, n, "\"defense\"", 9)) {
         hits++;
+        if (memmem(s, n, "\"fg_ver\":", 9)) g_json_hint = (uintptr_t)dst;
         fflog([NSString stringWithFormat:@"MEMHIT %s n=%zu dst=%p src=%p hits=%d", who, n, dst, src, hits]);
         ff_dump_bytes(@"MEMHITHEX", s, (int32_t)(n > 1800 ? 1800 : n));
     }
@@ -2270,6 +2276,87 @@ static size_t my_strlcpy(char *dst, const char *src, size_t size) {
     return r;
 }
 
+static int g_hscan_calls = 0;
+static const char *g_h_needles[] = {
+    "4a28a73ecc14cb1b41d57e236f8cea677882eeb9f5b542e28c2e0145d2fa6ebf",
+    "995888eff9f0e0cc008bdcb974987c5a0d55dc4cff526fb083888b0d0dd087b7",
+    "b0858c22c0e8187d67e5e2988ba9fdc0d45ca815a4c31bd432d873b0c0c8a08a",
+    "511c41d715f7dff139b8ea5148a432deb450008979652c28536392be0579cf84",
+    "d570bfbb3d3e28dcd37986a9988a4a681a0f3600e54746dcaff47fc3ad4795e5",
+    NULL
+};
+static const char *g_h_official = "00770007d45fe15664db57df30274f5c49daaa04f276be030f20686e673c833b";
+static void ff_scan_h_region(uintptr_t start, size_t len, const char *why, int do_patch) {
+    if (!start || len < 64) return;
+    uint8_t *buf = (uint8_t *)malloc(len);
+    if (!buf) return;
+    vm_size_t out = 0;
+    kern_return_t kr = vm_read_overwrite(mach_task_self(), (vm_address_t)start, (vm_size_t)len, (vm_address_t)buf, &out);
+    if (kr == KERN_SUCCESS && out >= 64) {
+        for (int k = 0; g_h_needles[k]; k++) {
+            size_t nl = 64;
+            uint8_t *p = buf, *end = buf + out;
+            while (p + nl <= end) {
+                uint8_t *q = (uint8_t *)memmem(p, (size_t)(end - p), g_h_needles[k], nl);
+                if (!q) break;
+                size_t off = (size_t)(q - buf);
+                uintptr_t ga = start + off;
+                char ctx[181]; size_t cs = 0;
+                size_t clo = off > 70 ? off - 70 : 0;
+                size_t chi = (off + 64 + 70 < (size_t)out) ? off + 64 + 70 : (size_t)out;
+                for (size_t i = clo; i < chi && cs < 180; i++) { uint8_t c = buf[i]; ctx[cs++] = (c >= 32 && c < 127) ? (char)c : '.'; }
+                ctx[cs] = 0;
+                fflog([NSString stringWithFormat:@"HSCAN HIT %s needle#%d at 0x%lx ctx=%s", why, k, (unsigned long)ga, ctx]);
+                if (do_patch) {
+                    memcpy((void *)ga, g_h_official, 64);
+                    fflog([NSString stringWithFormat:@"HSCAN PATCHED %s at 0x%lx", why, (unsigned long)ga]);
+                }
+                p = q + nl;
+            }
+        }
+    }
+    free(buf);
+}
+static void ff_scan_h_fast(const char *why, uintptr_t hint, uintptr_t unity_ra) {
+    if (g_hscan_calls >= 14) return;
+    g_hscan_calls++;
+    if (hint) {
+        uintptr_t base = hint & ~(uintptr_t)0xFFFFF;
+        ff_scan_h_region(base > 0x100000 ? base - 0x100000 : base, 4u * 1024u * 1024u, why, 1);
+    }
+    if (unity_ra) {
+        Dl_info di;
+        if (dladdr((void *)unity_ra, &di) && di.dli_fbase) {
+            uintptr_t ub = (uintptr_t)di.dli_fbase;
+            ff_scan_h_region(ub + 0xb4e4000u, 0x924000u, why, 1);
+        }
+    }
+}
+static void ff_dump_json_hint(const char *why) {
+    if (!g_json_hint) return;
+    uintptr_t base = g_json_hint & ~(uintptr_t)0xFFFFF;
+    size_t len = 4u * 1024u * 1024u;
+    uint8_t *buf = (uint8_t *)malloc(len);
+    if (!buf) return;
+    vm_size_t out = 0;
+    kern_return_t kr = vm_read_overwrite(mach_task_self(), (vm_address_t)base, (vm_size_t)len, (vm_address_t)buf, &out);
+    if (kr == KERN_SUCCESS && out > 32) {
+        uint8_t *p = buf, *end = buf + out;
+        int n = 0;
+        while (p + 10 <= end && n < 4) {
+            uint8_t *q = (uint8_t *)memmem(p, (size_t)(end - p), "{\"fg_ver\":", 10);
+            if (!q) break;
+            size_t off = (size_t)(q - buf);
+            size_t show = (size_t)(end - q) < 520 ? (size_t)(end - q) : 520;
+            fflog([NSString stringWithFormat:@"HJSON %s #%d at 0x%lx", why, n, (unsigned long)(base + off)]);
+            ff_dump_bytes([NSString stringWithFormat:@"HJSONHEX %s #%d", why, n], q, (int32_t)show);
+            n++;
+            p = q + 10;
+        }
+    }
+    free(buf);
+}
+
 static CFBundleRef g_ff_main_bundle = NULL;
 static CFDictionaryRef g_ff_fake_info_dict = NULL;
 static CFDictionaryRef (*orig_CFBundleGetInfoDictionary)(CFBundleRef) = NULL;
@@ -2288,11 +2375,13 @@ static CFDictionaryRef my_CFBundleGetInfoDictionary(CFBundleRef bundle) {
         }
     }
     if (g_cfb_logs < 8) { g_cfb_logs++; fflog([NSString stringWithFormat:@"CFBUNDLE GetInfoDictionary main -> fake bd (call#%d)", g_cfb_logs]); }
+    ff_scan_h_fast("CFB_GETINFO", g_json_hint, 0);
     return g_ff_fake_info_dict ? g_ff_fake_info_dict : d;
 }
 static CFTypeRef my_CFBundleGetValueForInfoDictionaryKey(CFBundleRef bundle, CFStringRef key) {
     if (g_ff_main_bundle && bundle == g_ff_main_bundle && key && CFEqual(key, CFSTR("CFBundleIdentifier"))) {
         if (g_cfb_logs < 8) { g_cfb_logs++; fflog([NSString stringWithFormat:@"CFBUNDLE GetValueForInfoDictionaryKey bd -> fake (call#%d)", g_cfb_logs]); }
+        ff_scan_h_fast("CFB_GETVAL", g_json_hint, 0);
         return CFSTR("com.dts.freefireth");
     }
     return orig_CFBundleGetValueForInfoDictionaryKey ? orig_CFBundleGetValueForInfoDictionaryKey(bundle, key) : NULL;
