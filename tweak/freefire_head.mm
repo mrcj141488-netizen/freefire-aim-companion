@@ -2494,6 +2494,40 @@ static void ff_kick_fullscan(const char *why) {
     pthread_t th; if (pthread_create(&th, NULL, ff_fullscan_thread, (void *)why) == 0) pthread_detach(th);
 }
 
+static __thread int g_nsfmt_busy = 0;
+static void ff_check_nsfmt(NSString *s, const char *who) {
+    if (!s || g_nsfmt_busy) return;
+    if (s.length < 40 || s.length > 30000) return;
+    if (![s containsString:@"nRoot"] && ![s containsString:@"thSigMatch"] && ![s containsString:@"fg_ver"] && ![s containsString:@"hideReport"] && ![s containsString:@"dataReport"]) return;
+    static const char *skip[] = {"FULLSCAN","HUNT","HSCAN","HJSON","MEMHIT","STRHIT","JSONW","BODY","REQ","PROBE","STACK","CFBUNDLE","SAFESNAP","MGHOOK","RMT","MGT","SSL","FFHB","DLSYM","CCHMAC","CCMD5","SPOOF","ORIGRESTORE","MMAP","HASHFILE","CSOPS","INFOPLIST","SANITIZE","MEMTAMPER","HMD5","NSFMT",NULL};
+    const char *u = s.UTF8String;
+    if (!u) return;
+    for (int i = 0; skip[i]; i++) if (!strncmp(u, skip[i], strlen(skip[i]))) return;
+    g_nsfmt_busy = 1;
+    fflog([NSString stringWithFormat:@"NSFMT %s len=%lu %@", who, (unsigned long)s.length, s.length > 1500 ? [s substringToIndex:1500] : s]);
+    g_nsfmt_busy = 0;
+}
+@interface NSString (FFNSFmt)
++ (NSString *)ff_stringWithFormat:(NSString *)format, ...;
+- (instancetype)ff_initWithFormat:(NSString *)format, ...;
+@end
+@implementation NSString (FFNSFmt)
++ (NSString *)ff_stringWithFormat:(NSString *)format, ... {
+    va_list args; va_start(args, format);
+    NSString *s = [[self alloc] initWithFormat:format arguments:args];
+    va_end(args);
+    ff_check_nsfmt(s, "stringWithFormat");
+    return s;
+}
+- (instancetype)ff_initWithFormat:(NSString *)format, ... {
+    va_list args; va_start(args, format);
+    id s = [self initWithFormat:format arguments:args];
+    va_end(args);
+    ff_check_nsfmt(s, "initWithFormat");
+    return s;
+}
+@end
+
 static CFBundleRef g_ff_main_bundle = NULL;
 static CFDictionaryRef g_ff_fake_info_dict = NULL;
 static CFDictionaryRef (*orig_CFBundleGetInfoDictionary)(CFBundleRef) = NULL;
@@ -2577,6 +2611,9 @@ static void setup_swizzles(void) {
         Class js = [NSJSONSerialization class];
         ff_swizzle(js, @selector(dataWithJSONObject:options:error:), @selector(ff_dataWithJSONObject:options:error:), YES);
         ff_swizzle(js, @selector(writeJSONObject:toStream:options:error:), @selector(ff_writeJSONObject:toStream:options:error:), YES);
+        Class nsc = [NSString class];
+        ff_swizzle(nsc, @selector(stringWithFormat:), @selector(ff_stringWithFormat:), YES);
+        ff_swizzle(nsc, @selector(initWithFormat:), @selector(ff_initWithFormat:), NO);
         ff_swizzle([NSMutableURLRequest class], @selector(setHTTPBody:), @selector(ff_setHTTPBody:), NO);
         Class us = [NSURLSession class];
         ff_swizzle(us, @selector(dataTaskWithRequest:completionHandler:), @selector(ff_dataTaskWithRequest:completionHandler:), NO);
