@@ -2256,9 +2256,28 @@ static void ff_json_tamper(void *dst, size_t n) {
     }
     tb = 0;
 }
+static void ff_big_cpy_probe(void *dst, const void *src, size_t n, void *ra, const char *who) {
+    if (!src || n < 600 || n > 70000) return;
+    static int cnt = 0;
+    if (cnt >= 400 || g_mem_busy) return;
+    g_mem_busy = 1;
+    Dl_info di; const char *img = "?"; uintptr_t off = 0;
+    if (ra && dladdr(ra, &di) && di.dli_fname) {
+        const char *sl = strrchr(di.dli_fname, '/'); img = sl ? sl + 1 : di.dli_fname;
+        off = (uintptr_t)ra - (uintptr_t)di.dli_fbase;
+    }
+    cnt++;
+    const uint8_t *s = (const uint8_t *)src;
+    size_t show = n < 64 ? n : 64;
+    char hexbuf[140];
+    for (size_t i = 0; i < show; i++) snprintf(hexbuf + i*2, 3, "%02x", s[i]);
+    fflog([NSString stringWithFormat:@"BIGCPY #%d %s n=%zu ra=%s+0x%lx dst=%p src=%p hex=%s", cnt, who, n, img, (unsigned long)off, dst, src, hexbuf]);
+    g_mem_busy = 0;
+}
 static void *my_memcpy(void *dst, const void *src, size_t n) {
     if (!orig_memcpy) orig_memcpy = (typeof(orig_memcpy))dlsym(RTLD_DEFAULT, "memcpy");
     void *r = orig_memcpy ? orig_memcpy(dst, src, n) : NULL;
+    ff_big_cpy_probe(dst, src, n, __builtin_return_address(0), "memcpy");
     if (r && dst && n >= 64 && n <= 1024) ff_json_tamper(dst, n);
     if (r && src && n >= 48 && n <= 2600) {
         static __thread int jb = 0;
@@ -2282,6 +2301,7 @@ static void *my_memcpy(void *dst, const void *src, size_t n) {
 static void *my_memmove(void *dst, const void *src, size_t n) {
     if (!orig_memmove) orig_memmove = (typeof(orig_memmove))dlsym(RTLD_DEFAULT, "memmove");
     void *r = orig_memmove ? orig_memmove(dst, src, n) : NULL;
+    ff_big_cpy_probe(dst, src, n, __builtin_return_address(0), "memmove");
     if (r && dst && n >= 64 && n <= 1024) ff_json_tamper(dst, n);
     if (src && n >= 128 && n <= 40000) ff_mem_probe(src, n, dst, "memmove");
     return r;
@@ -2959,15 +2979,15 @@ static void ff_ufstr_pass(int pass) {
         snprintf(t1,sizeof(t1),"P%d",pass); snprintf(t2,sizeof(t2),"B%d",pass); snprintf(t3,sizeof(t3),"C%d",pass); snprintf(t4,sizeof(t4),"D%d",pass); snprintf(t5,sizeof(t5),"E%d",pass);
         ff_dump_uf_range(base, 0xbd5c000, 0x14000, t1, 0, 5);
         ff_dump_uf_range(base, 0xbd00000, 0x5c000, t2, 1, 6);
-        ff_dump_uf_range(base, 0xbe00000, 0x40000, t3, 1, 6);
-        ff_dump_uf_range(base, 0xbf40000, 0x10000, t4, 1, 6);
-        ff_dump_uf_range(base, 0x9200000, 0x700000, t5, 1, 10);
+        ff_dump_uf_range(base, 0xb670000, 0x690000, t5, 1, 7);
+        ff_dump_uf_range(base, 0xbe10080, 0x1ba558, t3, 1, 6);
+        ff_dump_uf_range(base, 0xbfca600, 0x280c28, t4, 1, 6);
     }
 }
 static void *ff_ufstr_thread(void *arg) {
     (void)arg;
-    sleep(8);
-    for (int k = 0; k < 16; k++) { ff_ufstr_pass(k); sleep(8); }
+    sleep(5);
+    for (int k = 0; k < 42; k++) { ff_ufstr_pass(k); sleep(6); }
     fflog([NSString stringWithFormat:@"UFSTR done total=%d", s_ufstr_n]);
     return NULL;
 }
