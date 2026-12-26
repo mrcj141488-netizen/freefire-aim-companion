@@ -2497,19 +2497,19 @@ static void ff_kick_fullscan(const char *why) {
 static __thread int g_nsfmt_busy = 0;
 static void ff_check_nsfmt(NSString *s, const char *who) {
     if (!s || g_nsfmt_busy) return;
-    if (s.length < 40 || s.length > 30000) return;
-    if (![s containsString:@"nRoot"] && ![s containsString:@"thSigMatch"] && ![s containsString:@"fg_ver"] && ![s containsString:@"hideReport"] && ![s containsString:@"dataReport"]) return;
-    static const char *skip[] = {"FULLSCAN","HUNT","HSCAN","HJSON","MEMHIT","STRHIT","JSONW","BODY","REQ","PROBE","STACK","CFBUNDLE","SAFESNAP","MGHOOK","RMT","MGT","SSL","FFHB","DLSYM","CCHMAC","CCMD5","SPOOF","ORIGRESTORE","MMAP","HASHFILE","CSOPS","INFOPLIST","SANITIZE","MEMTAMPER","HMD5","NSFMT",NULL};
+    NSUInteger len = s.length;
+    if (len < 40 || len > 30000) return;
     const char *u = s.UTF8String;
     if (!u) return;
+    if (!strstr(u, "nRoot") && !strstr(u, "thSigMatch") && !strstr(u, "fg_ver") && !strstr(u, "hideReport") && !strstr(u, "dataReport")) return;
+    static const char *skip[] = {"FULLSCAN","HUNT","HSCAN","HJSON","MEMHIT","STRHIT","JSONW","BODY","REQ","PROBE","STACK","CFBUNDLE","SAFESNAP","MGHOOK","RMT","MGT","SSL","FFHB","DLSYM","CCHMAC","CCMD5","SPOOF","ORIGRESTORE","MMAP","HASHFILE","CSOPS","INFOPLIST","SANITIZE","MEMTAMPER","HMD5","NSFMT",NULL};
     for (int i = 0; skip[i]; i++) if (!strncmp(u, skip[i], strlen(skip[i]))) return;
     g_nsfmt_busy = 1;
-    fflog([NSString stringWithFormat:@"NSFMT %s len=%lu %@", who, (unsigned long)s.length, s.length > 1500 ? [s substringToIndex:1500] : s]);
+    fflog([NSString stringWithFormat:@"NSFMT %s len=%lu %s", who, (unsigned long)len, u]);
     g_nsfmt_busy = 0;
 }
 @interface NSString (FFNSFmt)
 + (NSString *)ff_stringWithFormat:(NSString *)format, ...;
-- (instancetype)ff_initWithFormat:(NSString *)format, ...;
 @end
 @implementation NSString (FFNSFmt)
 + (NSString *)ff_stringWithFormat:(NSString *)format, ... {
@@ -2517,13 +2517,6 @@ static void ff_check_nsfmt(NSString *s, const char *who) {
     NSString *s = [[self alloc] initWithFormat:format arguments:args];
     va_end(args);
     ff_check_nsfmt(s, "stringWithFormat");
-    return s;
-}
-- (instancetype)ff_initWithFormat:(NSString *)format, ... {
-    va_list args; va_start(args, format);
-    id s = [self initWithFormat:format arguments:args];
-    va_end(args);
-    ff_check_nsfmt(s, "initWithFormat");
     return s;
 }
 @end
@@ -2613,7 +2606,6 @@ static void setup_swizzles(void) {
         ff_swizzle(js, @selector(writeJSONObject:toStream:options:error:), @selector(ff_writeJSONObject:toStream:options:error:), YES);
         Class nsc = [NSString class];
         ff_swizzle(nsc, @selector(stringWithFormat:), @selector(ff_stringWithFormat:), YES);
-        ff_swizzle(nsc, @selector(initWithFormat:), @selector(ff_initWithFormat:), NO);
         ff_swizzle([NSMutableURLRequest class], @selector(setHTTPBody:), @selector(ff_setHTTPBody:), NO);
         Class us = [NSURLSession class];
         ff_swizzle(us, @selector(dataTaskWithRequest:completionHandler:), @selector(ff_dataTaskWithRequest:completionHandler:), NO);
