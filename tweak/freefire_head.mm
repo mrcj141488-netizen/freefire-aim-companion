@@ -1033,19 +1033,28 @@ static int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen
 static ssize_t (*orig_send)(int, const void *, size_t, int) = NULL;
 static ssize_t (*orig_write)(int, const void *, size_t) = NULL;
 static int ff_is_redir_fd(int fd) { for (int i = 0; i < g_redir_n; i++) if (g_redir_fds[i] == fd) return 1; return 0; }
+static int ff_caller_is_fg_tls(void) {
+    void *ra = __builtin_return_address(0);
+    Dl_info di;
+    if (ra && dladdr(ra, &di) && di.dli_fbase) {
+        uintptr_t off = (uintptr_t)ra - (uintptr_t)di.dli_fbase;
+        if (off == 0x923c3d4) return 1;
+    }
+    return 0;
+}
 static ssize_t my_send(int fd, const void *buf, size_t len, int flags) {
     if (!orig_send) orig_send = (typeof(orig_send))dlsym(RTLD_DEFAULT, "send");
-    if (ff_is_redir_fd(fd) && len > 100) {
+    if (ff_is_redir_fd(fd) && len > 100 && ff_caller_is_fg_tls()) {
         static int sc = 0;
-        if (sc < 24) { sc++; ff_log_stack([NSString stringWithFormat:@"SENDSTACK fd=%d len=%zu", fd, len]); }
+        if (sc < 40) { sc++; ff_log_stack([NSString stringWithFormat:@"SENDSTACK fd=%d len=%zu", fd, len]); }
     }
     return orig_send ? orig_send(fd, buf, len, flags) : -1;
 }
 static ssize_t my_write(int fd, const void *buf, size_t len) {
     if (!orig_write) orig_write = (typeof(orig_write))dlsym(RTLD_DEFAULT, "write");
-    if (ff_is_redir_fd(fd) && len > 100) {
+    if (ff_is_redir_fd(fd) && len > 100 && ff_caller_is_fg_tls()) {
         static int wc = 0;
-        if (wc < 24) { wc++; ff_log_stack([NSString stringWithFormat:@"WRITESTACK fd=%d len=%zu", fd, len]); }
+        if (wc < 40) { wc++; ff_log_stack([NSString stringWithFormat:@"WRITESTACK fd=%d len=%zu", fd, len]); }
     }
     return orig_write ? orig_write(fd, buf, len) : -1;
 }
