@@ -26,6 +26,7 @@
 #include <sys/stat.h>
 #include <dispatch/dispatch.h>
 #include <mach/mach.h>
+#include <mach/mach_vm.h>
 
 static const float kHeadRadius = 0.10f;
 static const float kHeadHeight = 0.46f;
