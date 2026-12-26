@@ -2578,14 +2578,21 @@ static uint64_t hook_955af98(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
     return orig_955af98(a0,a1,a2,a3,a4,a5,a6,a7);
 }
 static void *ff_alloc_tramp_near(uintptr_t near_addr, void *target) {
-    for (int i = 0; i < 16; i++) {
-        uintptr_t hint = (near_addr & ~(uintptr_t)0x3FFF) + (uintptr_t)(i + 1) * 0x4000000ull;
-        void *page = mmap((void *)hint, 0x4000, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON, -1, 0);
-        if (page != MAP_FAILED) {
-            uint32_t *p = (uint32_t *)page;
-            p[0] = 0x58000050; p[1] = 0xD61F0200; *(uint64_t *)(p + 2) = (uint64_t)target;
-            __builtin___clear_cache((char *)page, (char *)page + 16);
-            return page;
+    uintptr_t base = near_addr & ~(uintptr_t)0x3FFF;
+    for (int i = 1; i <= 48; i++) {
+        for (int si = 0; si < 2; si++) {
+            int sign = si == 0 ? 1 : -1;
+            uintptr_t cand = base + (uintptr_t)sign * (uintptr_t)i * 0x200000ull;
+            if (cand < 0x100000000ull) continue;
+            vm_address_t addr = (vm_address_t)cand;
+            kern_return_t kr = mach_vm_allocate(mach_task_self(), &addr, 0x4000, 0);
+            if (kr == KERN_SUCCESS) {
+                uint32_t *p = (uint32_t *)addr;
+                p[0] = 0x58000050; p[1] = 0xD61F0200; *(uint64_t *)(p + 2) = (uint64_t)target;
+                __builtin___clear_cache((char *)addr, (char *)addr + 16);
+                mach_vm_protect(mach_task_self(), addr, 0x4000, 0, VM_PROT_READ | VM_PROT_EXECUTE);
+                return (void *)addr;
+            }
         }
     }
     return NULL;
