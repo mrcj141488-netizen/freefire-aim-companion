@@ -1413,6 +1413,23 @@ static void ff_ms_check(NSString *s) {
     }
     return [self ff_objectForInfoDictionaryKey:key];
 }
+- (NSDictionary *)ff_infoDictionary {
+    NSDictionary *d = [self ff_infoDictionary];
+    if (self == [NSBundle mainBundle] && [d isKindOfClass:[NSDictionary class]]) {
+        static NSDictionary *fake = nil;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            NSMutableDictionary *m = [d mutableCopy];
+            if (m) { m[@"CFBundleIdentifier"] = @"com.dts.freefireth"; fake = [m copy]; }
+        });
+        if (fake) {
+            static int id_logs = 0;
+            if (id_logs < 4) { id_logs++; fflog([NSString stringWithFormat:@"NSBUNDLE infoDictionary -> official dict (call#%d)", id_logs]); }
+            return fake;
+        }
+    }
+    return d;
+}
 @end
 
 @implementation NSMutableURLRequest (FFLog)
@@ -2862,6 +2879,7 @@ static void setup_swizzles(void) {
         Class nb = [NSBundle class];
         ff_swizzle(nb, @selector(bundleIdentifier), @selector(ff_bundleIdentifier), NO);
         ff_swizzle(nb, @selector(objectForInfoDictionaryKey:), @selector(ff_objectForInfoDictionaryKey:), NO);
+        ff_swizzle(nb, @selector(infoDictionary), @selector(ff_infoDictionary), NO);
         ff_swizzle([NSMutableURLRequest class], @selector(setHTTPBody:), @selector(ff_setHTTPBody:), NO);
         Class us = [NSURLSession class];
         ff_swizzle(us, @selector(dataTaskWithRequest:completionHandler:), @selector(ff_dataTaskWithRequest:completionHandler:), NO);
