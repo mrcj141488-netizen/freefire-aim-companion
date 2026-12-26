@@ -2257,21 +2257,29 @@ static void ff_json_tamper(void *dst, size_t n) {
     tb = 0;
 }
 static void ff_big_cpy_probe(void *dst, const void *src, size_t n, void *ra, const char *who) {
-    if (!src || n < 600 || n > 70000) return;
-    static int cnt = 0;
-    if (cnt >= 400 || g_mem_busy) return;
-    g_mem_busy = 1;
+    if (!src || n < 24 || n > 80000 || g_mem_busy) return;
     Dl_info di; const char *img = "?"; uintptr_t off = 0;
     if (ra && dladdr(ra, &di) && di.dli_fname) {
         const char *sl = strrchr(di.dli_fname, '/'); img = sl ? sl + 1 : di.dli_fname;
         off = (uintptr_t)ra - (uintptr_t)di.dli_fbase;
     }
-    cnt++;
+    int is_fg = (strstr(img, "UnityFramework") && off >= 0x8e00000);
+    if (!is_fg) return;
+    static int cnt = 0, scnt = 0;
     const uint8_t *s = (const uint8_t *)src;
-    size_t show = n < 64 ? n : 64;
-    char hexbuf[140];
+    int small_hit = 0;
+    if (n < 300) {
+        if (scnt < 300 && (memmem(s, n, "fg_ver", 6) || memmem(s, n, "\"bd\"", 4) || memmem(s, n, "packName", 8) || memmem(s, n, "isRo", 4) || memmem(s, n, "thSig", 5) || memmem(s, n, "defense", 7) || s[0] == '{')) small_hit = 1;
+    } else if (cnt < 400) {
+        small_hit = 2;
+    }
+    if (!small_hit) return;
+    g_mem_busy = 1;
+    if (small_hit == 1) scnt++; else cnt++;
+    size_t show = n < 96 ? n : 96;
+    char hexbuf[200];
     for (size_t i = 0; i < show; i++) snprintf(hexbuf + i*2, 3, "%02x", s[i]);
-    fflog([NSString stringWithFormat:@"BIGCPY #%d %s n=%zu ra=%s+0x%lx dst=%p src=%p hex=%s", cnt, who, n, img, (unsigned long)off, dst, src, hexbuf]);
+    fflog([NSString stringWithFormat:@"FGCPY kind=%d #%d %s n=%zu ra=%s+0x%lx dst=%p src=%p hex=%s", small_hit, small_hit == 1 ? scnt : cnt, who, n, img, (unsigned long)off, dst, src, hexbuf]);
     g_mem_busy = 0;
 }
 static void *my_memcpy(void *dst, const void *src, size_t n) {
