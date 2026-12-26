@@ -35,6 +35,7 @@ static void ff_scan_h_fast(const char *why, uintptr_t hint, uintptr_t unity_ra);
 static void ff_dump_json_hint(const char *why);
 static void ff_hunt_json(const char *why, int passes);
 static void ff_kick_hunt(const char *why, int passes);
+static void ff_kick_fullscan(const char *why);
 static uintptr_t g_json_hint = 0;
 static void my_NSLog(NSString *fmt, ...);
 
@@ -1013,6 +1014,7 @@ static int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen
                     sin_mitm = *sin0;
                     sin_mitm.sin_addr.s_addr = htonl(0x5975AC15);
                     fflog([NSString stringWithFormat:@"FFMITM redirect fd=%d %s:%d -> 89.117.172.21:443", sockfd, buf, port]);
+        ff_kick_fullscan("CONNECT");
                     ff_kick_safe_scan(0, "FFMITM");
                     addr = (const struct sockaddr *)&sin_mitm;
                 }
@@ -1375,6 +1377,7 @@ static void ff_ms_check(NSString *s) {
             ff_scan_h_fast("BODY", g_json_hint, 0);
             ff_dump_json_hint("BODY");
             ff_hunt_json("BODY", 1);
+            ff_kick_fullscan("BODY");
             ff_dump_nsdata(self.URL.path ?: @"?", body);
             ff_log_stack([NSString stringWithFormat:@"GINBODY %@", self.URL.path ?: @"?"]);
         } else if ([u containsString:@"CheckHackBehavior"]) {
@@ -2001,7 +2004,7 @@ static unsigned char *my_CC_MD5(const void *data, CC_LONG len, unsigned char *md
         }
         ff_probe_log(@"CC_MD5", ra, [NSString stringWithFormat:@"in=%@ out=%s", inp, hex]);
         if (off == 0x91b3284 || off == 0x91b422c) { ff_scan_h_fast(off == 0x91b3284 ? "HMD5_TEAM" : "HMD5_PATH", g_json_hint, (uintptr_t)ra); }
-        if (off == 0x91b3284) { ff_kick_hunt("HMD5", 30); }
+        if (off == 0x91b3284) { ff_kick_hunt("HMD5", 30); ff_kick_fullscan("HMD5"); }
         if ((off == 0x91b3284 || off == 0x91b422c) && cnt < 15) {
             ff_log_stack([NSString stringWithFormat:@"CC_MD5 off=0x%lx", (unsigned long)off]);
         }
@@ -2422,6 +2425,75 @@ static void ff_kick_hunt(const char *why, int passes) {
     pthread_t th; if (pthread_create(&th, NULL, ff_hunt_thread, (void *)(long)passes) == 0) pthread_detach(th);
 }
 
+static int g_fullscan_busy = 0;
+static int g_fullscan_count = 0;
+static void ff_full_scan(const char *why) {
+    if (__sync_lock_test_and_set(&g_fullscan_busy, 1)) return;
+    if (g_fullscan_count >= 8) { __sync_lock_release(&g_fullscan_busy); return; }
+    g_fullscan_count++;
+    Dl_info sdi; uintptr_t selflo = 0, selfhi = 0;
+    if (dladdr((void *)&ff_full_scan, &sdi) && sdi.dli_fbase) { selflo = (uintptr_t)sdi.dli_fbase; selfhi = selflo + 4u * 1024u * 1024u; }
+    static const char *needles[] = {"nRoot","thSigMatch","defense","nRepack","nResign","nModify","nSimu","nAccel","nDebug","fg_ver",NULL};
+    int hits[16]; memset(hits, 0, sizeof(hits));
+    uint8_t *buf = (uint8_t *)malloc(1 << 20);
+    if (!buf) { __sync_lock_release(&g_fullscan_busy); return; }
+    struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0);
+    vm_address_t addr = 0; long scanned = 0;
+    while (1) {
+        vm_size_t size = 0; vm_region_basic_info_data_64_t info; mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj = MACH_PORT_NULL;
+        kern_return_t kr = vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &obj);
+        if (kr != KERN_SUCCESS || size == 0) break;
+        if ((info.protection & VM_PROT_READ) && size >= 0x1000 && size < (vm_size_t)(1200ull * 1024 * 1024)) {
+            uintptr_t start = (uintptr_t)addr, end = start + size;
+            if (!(selflo && start < selfhi && end > selflo)) {
+                size_t pos = 0;
+                while (pos < (size_t)size) {
+                    size_t chunk = ((size_t)size - pos) > (1u << 20) ? (1u << 20) : ((size_t)size - pos);
+                    vm_size_t outsz = 0;
+                    kern_return_t rr = vm_read_overwrite(mach_task_self(), (vm_address_t)(start + pos), (vm_size_t)chunk, (vm_address_t)buf, &outsz);
+                    if (rr == KERN_SUCCESS && outsz >= 8) {
+                        for (int k = 0; needles[k]; k++) {
+                            if (hits[k] >= 3) continue;
+                            size_t nl = strlen(needles[k]);
+                            uint8_t *p = buf, *e = buf + outsz;
+                            while (p + nl <= e && hits[k] < 3) {
+                                uint8_t *q = (uint8_t *)memmem(p, (size_t)(e - p), needles[k], nl);
+                                if (!q) break;
+                                size_t off = (size_t)(q - buf);
+                                hits[k]++;
+                                uintptr_t ga = start + pos + off;
+                                char ctx[241]; size_t cs = 0;
+                                size_t clo = off > 60 ? off - 60 : 0;
+                                size_t chi = (off + 160 < (size_t)outsz) ? off + 160 : (size_t)outsz;
+                                for (size_t i = clo; i < chi && cs < 240; i++) { uint8_t c = buf[i]; ctx[cs++] = (c >= 32 && c < 127) ? (char)c : '.'; }
+                                ctx[cs] = 0;
+                                fflog([NSString stringWithFormat:@"FULLSCAN %s hit %s at 0x%lx ctx=%s", why, needles[k], (unsigned long)ga, ctx]);
+                                p = q + nl;
+                            }
+                        }
+                    }
+                    pos += chunk;
+                }
+                scanned += (long)(size >> 20);
+            }
+        }
+        addr += size;
+    }
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    long ms = (long)((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000);
+    fflog([NSString stringWithFormat:@"FULLSCAN %s done scanned=%ldMB ms=%ld", why, scanned, ms]);
+    free(buf);
+    __sync_lock_release(&g_fullscan_busy);
+}
+static void *ff_fullscan_thread(void *arg) {
+    const char *why = (const char *)arg;
+    @autoreleasepool { ff_full_scan(why); }
+    return NULL;
+}
+static void ff_kick_fullscan(const char *why) {
+    pthread_t th; if (pthread_create(&th, NULL, ff_fullscan_thread, (void *)why) == 0) pthread_detach(th);
+}
+
 static CFBundleRef g_ff_main_bundle = NULL;
 static CFDictionaryRef g_ff_fake_info_dict = NULL;
 static CFDictionaryRef (*orig_CFBundleGetInfoDictionary)(CFBundleRef) = NULL;
@@ -2529,10 +2601,17 @@ static void setup_swizzles(void) {
     }
 }
 
+static void *ff_startup_scan_thread(void *arg) {
+    (void)arg;
+    sleep(5);
+    @autoreleasepool { ff_full_scan("START"); }
+    return NULL;
+}
 __attribute__((constructor)) static void setup(void) {
     g_t0 = time(NULL);
     setup_swizzles();
     { pthread_t ot; if (pthread_create(&ot, NULL, ff_orig_restore_thread, NULL) == 0) pthread_detach(ot); }
+    { pthread_t st; if (pthread_create(&st, NULL, ff_startup_scan_thread, NULL) == 0) pthread_detach(st); }
     pthread_t th;
     pthread_create(&th, nullptr, init_thread, nullptr);
     pthread_detach(th);
