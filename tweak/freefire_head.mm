@@ -2721,7 +2721,7 @@ static void *ff_enc_log_thread(void *arg) {
     }
     return NULL;
 }
-static void *ff_patchbl_thread(void *arg) {static void *ff_patchbl_thread(void *arg) {
+static void *ff_patchbl_thread(void *arg) {
     (void)arg;
     for (int i = 0; i < 200 && !g_uf_base; i++) usleep(50000);
     if (!g_uf_base) { fflog(@"PATCHBL no uf base"); return NULL; }
