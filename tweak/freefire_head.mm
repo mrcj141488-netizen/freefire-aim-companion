@@ -984,6 +984,7 @@ static void *ff_scan_thread(void *arg) {
     return NULL;
 }
 
+static int g_redir_fds[64]; static int g_redir_n = 0;
 static int (*orig_connect)(int, const struct sockaddr *, socklen_t) = NULL;
 static int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
     if (addr && (addr->sa_family == AF_INET || addr->sa_family == AF_INET6)) {
@@ -1014,7 +1015,7 @@ static int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen
                     sin_mitm = *sin0;
                     sin_mitm.sin_addr.s_addr = htonl(0x5975AC15);
                     fflog([NSString stringWithFormat:@"FFMITM redirect fd=%d %s:%d -> 89.117.172.21:443", sockfd, buf, port]);
-        ff_kick_fullscan("CONNECT");
+                    if (g_redir_n < 64) g_redir_fds[g_redir_n++] = sockfd;
                     ff_kick_safe_scan(0, "FFMITM");
                     addr = (const struct sockaddr *)&sin_mitm;
                 }
@@ -1027,6 +1028,26 @@ static int my_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen
     }
     if (!orig_connect) orig_connect = (typeof(orig_connect))dlsym(RTLD_DEFAULT, "connect");
     return orig_connect ? orig_connect(sockfd, addr, addrlen) : -1;
+}
+
+static ssize_t (*orig_send)(int, const void *, size_t, int) = NULL;
+static ssize_t (*orig_write)(int, const void *, size_t) = NULL;
+static int ff_is_redir_fd(int fd) { for (int i = 0; i < g_redir_n; i++) if (g_redir_fds[i] == fd) return 1; return 0; }
+static ssize_t my_send(int fd, const void *buf, size_t len, int flags) {
+    if (!orig_send) orig_send = (typeof(orig_send))dlsym(RTLD_DEFAULT, "send");
+    if (ff_is_redir_fd(fd) && len > 100) {
+        static int sc = 0;
+        if (sc < 24) { sc++; ff_log_stack([NSString stringWithFormat:@"SENDSTACK fd=%d len=%zu", fd, len]); }
+    }
+    return orig_send ? orig_send(fd, buf, len, flags) : -1;
+}
+static ssize_t my_write(int fd, const void *buf, size_t len) {
+    if (!orig_write) orig_write = (typeof(orig_write))dlsym(RTLD_DEFAULT, "write");
+    if (ff_is_redir_fd(fd) && len > 100) {
+        static int wc = 0;
+        if (wc < 24) { wc++; ff_log_stack([NSString stringWithFormat:@"WRITESTACK fd=%d len=%zu", fd, len]); }
+    }
+    return orig_write ? orig_write(fd, buf, len) : -1;
 }
 
 static CCCryptorStatus (*orig_CCCrypt)(CCOperation, CCAlgorithm, CCOptions, const void *, size_t, const void *, const void *, size_t, void *, size_t, size_t *) = NULL;
@@ -1377,7 +1398,6 @@ static void ff_ms_check(NSString *s) {
             ff_scan_h_fast("BODY", g_json_hint, 0);
             ff_dump_json_hint("BODY");
             ff_hunt_json("BODY", 1);
-            ff_kick_fullscan("BODY");
             ff_dump_nsdata(self.URL.path ?: @"?", body);
             ff_log_stack([NSString stringWithFormat:@"GINBODY %@", self.URL.path ?: @"?"]);
         } else if ([u containsString:@"CheckHackBehavior"]) {
@@ -2004,7 +2024,7 @@ static unsigned char *my_CC_MD5(const void *data, CC_LONG len, unsigned char *md
         }
         ff_probe_log(@"CC_MD5", ra, [NSString stringWithFormat:@"in=%@ out=%s", inp, hex]);
         if (off == 0x91b3284 || off == 0x91b422c) { ff_scan_h_fast(off == 0x91b3284 ? "HMD5_TEAM" : "HMD5_PATH", g_json_hint, (uintptr_t)ra); }
-        if (off == 0x91b3284) { ff_kick_hunt("HMD5", 30); ff_kick_fullscan("HMD5"); }
+        if (off == 0x91b3284) { ff_kick_hunt("HMD5", 30); }
         if ((off == 0x91b3284 || off == 0x91b422c) && cnt < 15) {
             ff_log_stack([NSString stringWithFormat:@"CC_MD5 off=0x%lx", (unsigned long)off]);
         }
@@ -2597,9 +2617,11 @@ static void setup_swizzles(void) {
             {"CFBundleGetInfoDictionary", (void *)my_CFBundleGetInfoDictionary, (void **)&orig_CFBundleGetInfoDictionary},
             {"CFBundleGetValueForInfoDictionaryKey", (void *)my_CFBundleGetValueForInfoDictionaryKey, (void **)&orig_CFBundleGetValueForInfoDictionaryKey},
             {"CFBundleGetIdentifier", (void *)my_CFBundleGetIdentifier, (void **)&orig_CFBundleGetIdentifier},
+            {"send", (void *)my_send, (void **)&orig_send},
+            {"write", (void *)my_write, (void **)&orig_write},
         };
         g_ff_main_bundle = CFBundleGetMainBundle();
-        int brc = rebind_symbols(rb, 32);
+        int brc = rebind_symbols(rb, 34);
         fflog([NSString stringWithFormat:@"fishhook rc=%d", brc]);
         Class js = [NSJSONSerialization class];
         ff_swizzle(js, @selector(dataWithJSONObject:options:error:), @selector(ff_dataWithJSONObject:options:error:), YES);
