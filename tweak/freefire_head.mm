@@ -2415,18 +2415,23 @@ static void ff_hunt_json(const char *why, int passes) {
         kern_return_t kr = vm_read_overwrite(mach_task_self(), (vm_address_t)base, (vm_size_t)len, (vm_address_t)buf, &out);
         if (kr == KERN_SUCCESS && out > 32) {
             uint8_t *p = buf, *end = buf + out;
-            while (p + 10 <= end) {
-                uint8_t *q = (uint8_t *)memmem(p, (size_t)(end - p), "{\"fg_ver\":", 10);
-                if (!q) break;
-                size_t off = (size_t)(q - buf);
-                uintptr_t ga = base + off;
-                if (g_hunt_hits < 12) {
-                    g_hunt_hits++;
-                    size_t show = (size_t)(end - q) < 520 ? (size_t)(end - q) : 520;
-                    fflog([NSString stringWithFormat:@"HUNT %s pass=%d at 0x%lx", why, pass, (unsigned long)ga]);
-                    ff_dump_bytes([NSString stringWithFormat:@"HUNTHEX %s", why], q, (int32_t)show);
+            static const char *hneed[] = {"\"fg_ver\"", "\"nRoot\"", "\"thSigMatch\"", "\"nRepack\"", "\"h\":\"", NULL};
+            for (int hi = 0; hneed[hi]; hi++) {
+                size_t nl = strlen(hneed[hi]);
+                p = buf;
+                while (p + nl <= end) {
+                    uint8_t *q = (uint8_t *)memmem(p, (size_t)(end - p), hneed[hi], nl);
+                    if (!q) break;
+                    size_t off = (size_t)(q - buf);
+                    uintptr_t ga = base + off;
+                    if (g_hunt_hits < 30) {
+                        g_hunt_hits++;
+                        size_t show = (size_t)(end - q) < 620 ? (size_t)(end - q) : 620;
+                        fflog([NSString stringWithFormat:@"HUNT %s pass=%d key=%s at 0x%lx", why, pass, hneed[hi], (unsigned long)ga]);
+                        ff_dump_bytes([NSString stringWithFormat:@"HUNTHEX %s", why], q, (int32_t)show);
+                    }
+                    p = q + nl;
                 }
-                p = q + 10;
             }
             for (int k = 0; k < 5; k++) {
                 uint8_t *p2 = buf;
