@@ -1478,6 +1478,32 @@ static void ff_scinfo_log(const char *op, int idx, void *ra) {
 static pthread_mutex_t g_og_mtx = PTHREAD_MUTEX_INITIALIZER;
 static char g_orig_uf_path[600] = {0};
 static char g_orig_ff_path[600] = {0};
+static char g_fake_info_path[600] = {0};
+static int g_fake_info_tried = 0;
+static void ff_prepare_fake_info(void) {
+    if (g_fake_info_path[0] || g_fake_info_tried) return;
+    g_fake_info_tried = 1;
+    @autoreleasepool {
+        NSString *bp = [[NSBundle mainBundle] bundlePath];
+        NSString *src = [bp stringByAppendingPathComponent:@"Info.plist"];
+        NSData *d = [NSData dataWithContentsOfFile:src];
+        if (!d) return;
+        NSError *err = nil;
+        id pl = [NSPropertyListSerialization propertyListWithData:d options:NSPropertyListMutableContainersAndLeaves format:NULL error:&err];
+        if (![pl isKindOfClass:[NSMutableDictionary class]]) return;
+        NSMutableDictionary *md = (NSMutableDictionary *)pl;
+        [md setObject:@"com.dts.freefireth" forKey:@"CFBundleIdentifier"];
+        NSData *out = [NSPropertyListSerialization dataWithPropertyList:md format:NSPropertyListBinaryFormat_v1_0 options:0 error:&err];
+        if (!out) return;
+        NSString *dst = [NSTemporaryDirectory() stringByAppendingPathComponent:@"ff_info_official.plist"];
+        if ([out writeToFile:dst atomically:YES]) {
+            snprintf(g_fake_info_path, sizeof(g_fake_info_path), "%s", dst.UTF8String);
+            fflog([NSString stringWithFormat:@"INFOPLIST fake ready size=%lu -> %s", (unsigned long)out.length, g_fake_info_path]);
+        } else {
+            fflog(@"INFOPLIST fake write failed");
+        }
+    }
+}
 static const char *ff_restore_orig(const char *datName, char *out, size_t outn) {
     if (out[0]) return out;
     pthread_mutex_lock(&g_og_mtx);
@@ -1515,6 +1541,7 @@ static void *ff_orig_restore_thread(void *) {
     @autoreleasepool {
         ff_restore_orig("orig_uf.dat", g_orig_uf_path, sizeof(g_orig_uf_path));
         ff_restore_orig("orig_ff.dat", g_orig_ff_path, sizeof(g_orig_ff_path));
+        ff_prepare_fake_info();
     }
     return NULL;
 }
@@ -1523,6 +1550,7 @@ static const char *ff_redir_path(const char *path, char *buf, size_t n) {
     const char *real = NULL;
     if (strstr(path, "Frameworks/UnityFramework.framework/UnityFramework")) real = ff_restore_orig("orig_uf.dat", g_orig_uf_path, sizeof(g_orig_uf_path));
     else if (strstr(path, "FreeFire.app/FreeFire")) real = ff_restore_orig("orig_ff.dat", g_orig_ff_path, sizeof(g_orig_ff_path));
+    else if (strstr(path, "FreeFire.app/Info.plist")) { ff_prepare_fake_info(); if (g_fake_info_path[0]) real = g_fake_info_path; }
     if (!real) return path;
     snprintf(buf, n, "%s", real);
     return buf;
