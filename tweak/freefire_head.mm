@@ -2567,14 +2567,14 @@ static uint64_t (*orig_9556e88)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uin
 static uint64_t hook_9556e88(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
     static int c = 0;
     if (c < 20) { c++; fflog([NSString stringWithFormat:@"H9556E88 #%d a0=0x%llx a1=0x%llx a2=0x%llx a3=0x%llx a4=0x%llx a5=0x%llx", c, (unsigned long long)a0,(unsigned long long)a1,(unsigned long long)a2,(unsigned long long)a3,(unsigned long long)a4,(unsigned long long)a5]); ff_dump_arg_mem("H9556E88", a0); ff_dump_arg_mem("H9556E88", a1); ff_dump_arg_mem("H9556E88", a2); ff_dump_arg_mem("H9556E88", a3); }
-    if (!orig_9556e88) orig_9556e88 = (uint64_t (*)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t))(g_uf_base + 0x9556e88);
+    if (!orig_9556e88) orig_9556e88 = (uint64_t (*)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t))(g_uf_base + 0x09556e88);
     return orig_9556e88(a0,a1,a2,a3,a4,a5,a6,a7);
 }
 static uint64_t (*orig_955af98)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t) = NULL;
 static uint64_t hook_955af98(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
     static int c = 0;
     if (c < 20) { c++; fflog([NSString stringWithFormat:@"H955AF98 #%d a0=0x%llx a1=0x%llx a2=0x%llx a3=0x%llx a4=0x%llx a5=0x%llx", c, (unsigned long long)a0,(unsigned long long)a1,(unsigned long long)a2,(unsigned long long)a3,(unsigned long long)a4,(unsigned long long)a5]); ff_dump_arg_mem("H955AF98", a0); ff_dump_arg_mem("H955AF98", a1); ff_dump_arg_mem("H955AF98", a2); ff_dump_arg_mem("H955AF98", a3); }
-    if (!orig_955af98) orig_955af98 = (uint64_t (*)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t))(g_uf_base + 0x955af98);
+    if (!orig_955af98) orig_955af98 = (uint64_t (*)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t))(g_uf_base + 0x0955af98);
     return orig_955af98(a0,a1,a2,a3,a4,a5,a6,a7);
 }
 static void *ff_alloc_tramp_near(uintptr_t near_addr, void *target) {
@@ -2617,8 +2617,8 @@ static void *ff_patchbl_thread(void *arg) {
     for (int i = 0; i < 200 && !g_uf_base; i++) usleep(50000);
     if (!g_uf_base) { fflog(@"PATCHBL no uf base"); return NULL; }
     fflog([NSString stringWithFormat:@"PATCHBL uf_base=0x%lx", (unsigned long)g_uf_base]);
-    ff_patch_bl(g_uf_base + 0x955511b4, (void *)&hook_9556e88);
-    ff_patch_bl(g_uf_base + 0x955511f8, (void *)&hook_955af98);
+    ff_patch_bl(g_uf_base + 0x0955511b4, (void *)&hook_9556e88);
+    ff_patch_bl(g_uf_base + 0x0955511f8, (void *)&hook_955af98);
     return NULL;
 }
 
