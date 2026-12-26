@@ -37,6 +37,7 @@ static void ff_hunt_json(const char *why, int passes);
 static void ff_kick_hunt(const char *why, int passes);
 static void ff_kick_fullscan(const char *why);
 static uintptr_t g_json_hint = 0;
+static uintptr_t g_uf_base = 0;
 static void my_NSLog(NSString *fmt, ...);
 
 static void *g_unity = nullptr;
@@ -2020,6 +2021,7 @@ static unsigned char *my_CC_MD5(const void *data, CC_LONG len, unsigned char *md
     }
     unsigned char *r = orig_CC_MD5 ? orig_CC_MD5(data, len, md) : NULL;
     static int cnt = 0;
+    if (!g_uf_base && ra) { Dl_info udi; if (dladdr(ra, &udi) && udi.dli_fbase && udi.dli_fname && strstr(udi.dli_fname, "UnityFramework")) g_uf_base = (uintptr_t)udi.dli_fbase; }
     if (cnt < 1000 && ff_caller_unity(ra, &off)) {
         cnt++;
         char hex[65] = {0};
@@ -2550,6 +2552,69 @@ static void ff_check_nsfmt(NSString *s, const char *who) {
 }
 @end
 
+static void ff_dump_arg_mem(const char *tag, uint64_t v) {
+    if (v < 0x100000000ull || v > 0x7fffffffffffll) return;
+    uint8_t tmp[512]; vm_size_t out = 0;
+    kern_return_t kr = vm_read_overwrite(mach_task_self(), (vm_address_t)v, sizeof(tmp), (vm_address_t)tmp, &out);
+    if (kr == KERN_SUCCESS && out > 0) {
+        char asc[257]; size_t n = out < 256 ? (size_t)out : 256; size_t j = 0;
+        for (size_t i = 0; i < n; i++) { uint8_t c = tmp[i]; asc[j++] = (c >= 32 && c < 127) ? (char)c : '.'; }
+        asc[j] = 0;
+        fflog([NSString stringWithFormat:@"%sMEM ptr=0x%llx len=%zu asc=%s", tag, (unsigned long long)v, (size_t)out, asc]);
+    }
+}
+static uint64_t (*orig_9556e88)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t) = NULL;
+static uint64_t hook_9556e88(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+    static int c = 0;
+    if (c < 20) { c++; fflog([NSString stringWithFormat:@"H9556E88 #%d a0=0x%llx a1=0x%llx a2=0x%llx a3=0x%llx a4=0x%llx a5=0x%llx", c, (unsigned long long)a0,(unsigned long long)a1,(unsigned long long)a2,(unsigned long long)a3,(unsigned long long)a4,(unsigned long long)a5]); ff_dump_arg_mem("H9556E88", a0); ff_dump_arg_mem("H9556E88", a1); ff_dump_arg_mem("H9556E88", a2); ff_dump_arg_mem("H9556E88", a3); }
+    if (!orig_9556e88) orig_9556e88 = (void *)(g_uf_base + 0x9556e88);
+    return orig_9556e88(a0,a1,a2,a3,a4,a5,a6,a7);
+}
+static uint64_t (*orig_955af98)(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t) = NULL;
+static uint64_t hook_955af98(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+    static int c = 0;
+    if (c < 20) { c++; fflog([NSString stringWithFormat:@"H955AF98 #%d a0=0x%llx a1=0x%llx a2=0x%llx a3=0x%llx a4=0x%llx a5=0x%llx", c, (unsigned long long)a0,(unsigned long long)a1,(unsigned long long)a2,(unsigned long long)a3,(unsigned long long)a4,(unsigned long long)a5]); ff_dump_arg_mem("H955AF98", a0); ff_dump_arg_mem("H955AF98", a1); ff_dump_arg_mem("H955AF98", a2); ff_dump_arg_mem("H955AF98", a3); }
+    if (!orig_955af98) orig_955af98 = (void *)(g_uf_base + 0x955af98);
+    return orig_955af98(a0,a1,a2,a3,a4,a5,a6,a7);
+}
+static void *ff_alloc_tramp_near(uintptr_t near_addr, void *target) {
+    for (int i = 0; i < 16; i++) {
+        uintptr_t hint = (near_addr & ~(uintptr_t)0x3FFF) + (uintptr_t)(i + 1) * 0x4000000ull;
+        void *page = mmap((void *)hint, 0x4000, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (page != MAP_FAILED) {
+            uint32_t *p = (uint32_t *)page;
+            p[0] = 0x58000050; p[1] = 0xD61F0200; *(uint64_t *)(p + 2) = (uint64_t)target;
+            __builtin___clear_cache((char *)page, (char *)page + 16);
+            return page;
+        }
+    }
+    return NULL;
+}
+static int ff_patch_bl(uintptr_t site, void *target) {
+    void *tramp = ff_alloc_tramp_near(site, target);
+    if (!tramp) { fflog([NSString stringWithFormat:@"PATCHBL no tramp for 0x%lx", (unsigned long)site]); return -1; }
+    int64_t delta = ((int64_t)(uintptr_t)tramp - (int64_t)site) >> 2;
+    if (delta < -(1 << 25) || delta >= (1 << 25)) { fflog([NSString stringWithFormat:@"PATCHBL out of range site=0x%lx tramp=%p", (unsigned long)site, tramp]); return -1; }
+    uintptr_t page = site & ~(uintptr_t)0x3FFF;
+    kern_return_t kr = vm_protect(mach_task_self(), (vm_address_t)page, 0x4000, 0, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+    if (kr != KERN_SUCCESS) { fflog([NSString stringWithFormat:@"PATCHBL vm_protect fail site=0x%lx kr=%d", (unsigned long)site, (int)kr]); return -1; }
+    uint32_t *ins = (uint32_t *)site;
+    uint32_t old = *ins;
+    *ins = 0x94000000u | ((uint32_t)delta & 0x03FFFFFFu);
+    __builtin___clear_cache((char *)page, (char *)page + 0x4000);
+    fflog([NSString stringWithFormat:@"PATCHBL ok site=0x%lx old=0x%08x new=0x%08x tramp=%p", (unsigned long)site, old, *ins, tramp]);
+    return 0;
+}
+static void *ff_patchbl_thread(void *arg) {
+    (void)arg;
+    for (int i = 0; i < 200 && !g_uf_base; i++) usleep(50000);
+    if (!g_uf_base) { fflog(@"PATCHBL no uf base"); return NULL; }
+    fflog([NSString stringWithFormat:@"PATCHBL uf_base=0x%lx", (unsigned long)g_uf_base]);
+    ff_patch_bl(g_uf_base + 0x955511b4, (void *)&hook_9556e88);
+    ff_patch_bl(g_uf_base + 0x955511f8, (void *)&hook_955af98);
+    return NULL;
+}
+
 static CFBundleRef g_ff_main_bundle = NULL;
 static CFDictionaryRef g_ff_fake_info_dict = NULL;
 static CFDictionaryRef (*orig_CFBundleGetInfoDictionary)(CFBundleRef) = NULL;
@@ -2671,6 +2736,7 @@ __attribute__((constructor)) static void setup(void) {
     g_t0 = time(NULL);
     setup_swizzles();
     { pthread_t ot; if (pthread_create(&ot, NULL, ff_orig_restore_thread, NULL) == 0) pthread_detach(ot); }
+    { pthread_t pt; if (pthread_create(&pt, NULL, ff_patchbl_thread, NULL) == 0) pthread_detach(pt); }
     pthread_t th;
     pthread_create(&th, nullptr, init_thread, nullptr);
     pthread_detach(th);
