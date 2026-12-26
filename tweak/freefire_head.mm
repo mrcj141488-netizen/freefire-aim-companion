@@ -26,7 +26,6 @@
 #include <sys/stat.h>
 #include <dispatch/dispatch.h>
 #include <mach/mach.h>
-#include <mach/mach_vm.h>
 
 static const float kHeadRadius = 0.10f;
 static const float kHeadHeight = 0.46f;
@@ -2586,12 +2585,12 @@ static void *ff_alloc_tramp_near(uintptr_t near_addr, void *target) {
             uintptr_t cand = base + (uintptr_t)sign * (uintptr_t)i * 0x200000ull;
             if (cand < 0x100000000ull) continue;
             vm_address_t addr = (vm_address_t)cand;
-            kern_return_t kr = mach_vm_allocate(mach_task_self(), &addr, 0x4000, 0);
+            kern_return_t kr = vm_allocate(mach_task_self(), &addr, 0x4000, 0);
             if (kr == KERN_SUCCESS) {
                 uint32_t *p = (uint32_t *)addr;
                 p[0] = 0x58000050; p[1] = 0xD61F0200; *(uint64_t *)(p + 2) = (uint64_t)target;
                 __builtin___clear_cache((char *)addr, (char *)addr + 16);
-                mach_vm_protect(mach_task_self(), addr, 0x4000, 0, VM_PROT_READ | VM_PROT_EXECUTE);
+                vm_protect(mach_task_self(), addr, 0x4000, 0, VM_PROT_READ | VM_PROT_EXECUTE);
                 return (void *)addr;
             }
         }
