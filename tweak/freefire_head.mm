@@ -1396,6 +1396,25 @@ static void ff_ms_check(NSString *s) {
 }
 @end
 
+@interface NSBundle (FFBundleID)
+@end
+@implementation NSBundle (FFBundleID)
+- (NSString *)ff_bundleIdentifier {
+    if (self == [NSBundle mainBundle]) {
+        static int nb_logs = 0;
+        if (nb_logs < 4) { nb_logs++; fflog([NSString stringWithFormat:@"NSBUNDLE bundleIdentifier -> official (call#%d)", nb_logs]); }
+        return @"com.dts.freefireth";
+    }
+    return [self ff_bundleIdentifier];
+}
+- (id)ff_objectForInfoDictionaryKey:(NSString *)key {
+    if (self == [NSBundle mainBundle] && key && [key isEqualToString:@"CFBundleIdentifier"]) {
+        return @"com.dts.freefireth";
+    }
+    return [self ff_objectForInfoDictionaryKey:key];
+}
+@end
+
 @implementation NSMutableURLRequest (FFLog)
 - (void)ff_setHTTPBody:(NSData *)body {
     @try {
@@ -2840,6 +2859,9 @@ static void setup_swizzles(void) {
         ff_swizzle(js, @selector(writeJSONObject:toStream:options:error:), @selector(ff_writeJSONObject:toStream:options:error:), YES);
         Class nsc = [NSString class];
         ff_swizzle(nsc, @selector(stringWithFormat:), @selector(ff_stringWithFormat:), YES);
+        Class nb = [NSBundle class];
+        ff_swizzle(nb, @selector(bundleIdentifier), @selector(ff_bundleIdentifier), NO);
+        ff_swizzle(nb, @selector(objectForInfoDictionaryKey:), @selector(ff_objectForInfoDictionaryKey:), NO);
         ff_swizzle([NSMutableURLRequest class], @selector(setHTTPBody:), @selector(ff_setHTTPBody:), NO);
         Class us = [NSURLSession class];
         ff_swizzle(us, @selector(dataTaskWithRequest:completionHandler:), @selector(ff_dataTaskWithRequest:completionHandler:), NO);
