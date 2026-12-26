@@ -1893,6 +1893,234 @@ static void *(*orig_dlsym)(void *, const char *) = NULL;
 static __thread int g_in_dlsym_hook = 0;
 static unsigned char *my_CC_MD5(const void *, CC_LONG, unsigned char *);
 static unsigned char *my_CC_SHA1(const void *, CC_LONG, unsigned char *);
+static unsigned char *my_CC_SHA256(const void *, CC_LONG, unsigned char *);
+static int (*orig_fstatat)(int, const char *, void *, int) = NULL;
+static int my_fstatat(int fd, const char *path, void *buf, int flag) {
+    int si = ff_scinfo_index(path);
+    if (si >= 0) { ff_scinfo_log("fstatat", si, __builtin_return_address(0)); ff_stat_fill(buf, si); return 0; }
+    if (!orig_fstatat) orig_fstatat = (typeof(orig_fstatat))dlsym(RTLD_DEFAULT, "fstatat");
+    return orig_fstatat ? orig_fstatat(fd, path, buf, flag) : -1;
+}
+
+static uint32_t (*g_orig_dyld_count)(void) = NULL;
+static const char *(*g_orig_dyld_name)(uint32_t) = NULL;
+static const struct mach_header *(*g_orig_dyld_header)(uint32_t) = NULL;
+static intptr_t (*g_orig_dyld_slide)(uint32_t) = NULL;
+static int ff_hidden_img_idx(void) {
+    static int idx = -2;
+    if (idx == -2) {
+        idx = -1;
+        if (!g_orig_dyld_count) g_orig_dyld_count = (uint32_t (*)(void))dlsym(RTLD_DEFAULT, "_dyld_image_count");
+        if (!g_orig_dyld_name) g_orig_dyld_name = (const char *(*)(uint32_t))dlsym(RTLD_DEFAULT, "_dyld_get_image_name");
+        if (g_orig_dyld_count && g_orig_dyld_name) {
+            uint32_t n = g_orig_dyld_count();
+            for (uint32_t i = 0; i < n; i++) {
+                const char *nm = g_orig_dyld_name(i);
+                if (nm && (strstr(nm, "freefire_head") || strstr(nm, "freefire_head.dylib"))) { idx = (int)i; break; }
+            }
+            fflog([NSString stringWithFormat:@"DYLDHIDE idx=%d n=%u", idx, n]);
+        }
+    }
+    return idx;
+}
+static uint32_t my_dyld_image_count(void) {
+    if (!g_orig_dyld_count) g_orig_dyld_count = (uint32_t (*)(void))dlsym(RTLD_DEFAULT, "_dyld_image_count");
+    uint32_t n = g_orig_dyld_count ? g_orig_dyld_count() : 0;
+    int h = ff_hidden_img_idx();
+    if (h >= 0 && (uint32_t)h < n) return n - 1;
+    return n;
+}
+static uint32_t ff_dyld_map(uint32_t i) {
+    int h = ff_hidden_img_idx();
+    if (h >= 0 && i >= (uint32_t)h) return i + 1;
+    return i;
+}
+static const char *my_dyld_get_image_name(uint32_t i) {
+    if (!g_orig_dyld_name) g_orig_dyld_name = (const char *(*)(uint32_t))dlsym(RTLD_DEFAULT, "_dyld_get_image_name");
+    return g_orig_dyld_name ? g_orig_dyld_name(ff_dyld_map(i)) : NULL;
+}
+static const struct mach_header *my_dyld_get_image_header(uint32_t i) {
+    if (!g_orig_dyld_header) g_orig_dyld_header = (const struct mach_header *(*)(uint32_t))dlsym(RTLD_DEFAULT, "_dyld_get_image_header");
+    return g_orig_dyld_header ? g_orig_dyld_header(ff_dyld_map(i)) : NULL;
+}
+static intptr_t my_dyld_get_image_vmaddr_slide(uint32_t i) {
+    if (!g_orig_dyld_slide) g_orig_dyld_slide = (intptr_t (*)(uint32_t))dlsym(RTLD_DEFAULT, "_dyld_get_image_vmaddr_slide");
+    return g_orig_dyld_slide ? g_orig_dyld_slide(ff_dyld_map(i)) : 0;
+}
+
+static void *my_dlsym(void *handle, const char *sym) {
+    if (g_in_dlsym_hook) return orig_dlsym ? orig_dlsym(handle, sym) : NULL;
+    g_in_dlsym_hook = 1;
+    void *ra = __builtin_return_address(0); uintptr_t off = 0;
+    BOOL fromUnity = ff_caller_unity(ra, &off);
+    if (fromUnity && sym) {
+        static int cnt = 0;
+        if (cnt < 3000) { cnt++; fflog([NSString stringWithFormat:@"DLSYM %s from UnityFramework+0x%lx", sym, (unsigned long)off]); }
+    }
+    void *r = orig_dlsym ? orig_dlsym(handle, sym) : NULL;
+    if (fromUnity && r && sym) {
+        void *ovr = NULL;
+        if (!strcmp(sym, "stat")) ovr = (void *)my_stat;
+        else if (!strcmp(sym, "access")) ovr = (void *)my_access;
+        else if (!strcmp(sym, "fopen")) ovr = (void *)my_fopen;
+        else if (!strcmp(sym, "open")) ovr = (void *)my_open;
+        else if (!strcmp(sym, "lstat")) ovr = (void *)my_lstat;
+        else if (!strcmp(sym, "fstatat")) ovr = (void *)my_fstatat;
+        else if (!strcmp(sym, "CC_MD5")) ovr = (void *)my_CC_MD5;
+        else if (!strcmp(sym, "CC_SHA1")) ovr = (void *)my_CC_SHA1;
+        else if (!strcmp(sym, "CC_SHA256")) ovr = (void *)my_CC_SHA256;
+        else if (!strcmp(sym, "_dyld_image_count")) ovr = (void *)my_dyld_image_count;
+        else if (!strcmp(sym, "_dyld_get_image_name")) ovr = (void *)my_dyld_get_image_name;
+        else if (!strcmp(sym, "_dyld_get_image_header")) ovr = (void *)my_dyld_get_image_header;
+        else if (!strcmp(sym, "_dyld_get_image_vmaddr_slide")) ovr = (void *)my_dyld_get_image_vmaddr_slide;
+        if (ovr) { static int oc = 0; if (oc++ < 60) fflog([NSString stringWithFormat:@"DLSYMOVR %s from UnityFramework+0x%lx -> %p", sym, (unsigned long)off, ovr]); r = ovr; }
+    }
+    g_in_dlsym_hook = 0;
+    return r;
+}
+
+static void ff_hash_file(const char *path, char *md5out, char *sha1out) {
+    md5out[0] = 0; sha1out[0] = 0;
+    FILE *(*pf)(const char *, const char *) = orig_fopen ? orig_fopen : fopen;
+    FILE *f = pf(path, "rb");
+    if (!f) { snprintf(md5out, 16, "ERR"); snprintf(sha1out, 16, "ERR"); return; }
+    CC_MD5_CTX mctx; CC_SHA1_CTX sctx;
+    CC_MD5_Init(&mctx); CC_SHA1_Init(&sctx);
+    uint8_t *buf = (uint8_t *)malloc(1 << 20);
+    size_t n; unsigned long long total = 0;
+    while (buf && (n = fread(buf, 1, 1 << 20, f)) > 0) {
+        CC_MD5_Update(&mctx, buf, (CC_LONG)n);
+        CC_SHA1_Update(&sctx, buf, (CC_LONG)n);
+        total += n;
+    }
+    if (buf) free(buf);
+    fclose(f);
+    unsigned char md[16], sh[20];
+    CC_MD5_Final(md, &mctx); CC_SHA1_Final(sh, &sctx);
+    for (int i = 0; i < 16; i++) snprintf(md5out + i * 2, 3, "%02x", md[i]);
+    for (int i = 0; i < 20; i++) snprintf(sha1out + i * 2, 3, "%02x", sh[i]);
+}
+
+static void ff_diag_bundle_hashes(const char *in72) {
+    @autoreleasepool {
+        NSString *bundle = [[NSBundle mainBundle] bundlePath];
+        NSArray *rels = @[@"Info.plist", @"_CodeSignature/CodeResources",
+                          @"Frameworks/UnityFramework.framework/UnityFramework",
+                          @"Frameworks/UnityFramework.framework/_CodeSignature/CodeResources",
+                          @"Frameworks/UnityFramework.framework/Info.plist",
+                          @"embedded.mobileprovision", @"FreeFire",
+                          @"SC_Info/FreeFire.sinf", @"SC_Info/FreeFire.supf", @"SC_Info/FreeFire.supp",
+                          @"SC_Info/freefireth.supp", @"SC_Info/freefiremax.supp", @"SC_Info/Manifest.plist"];
+        for (NSString *rel in rels) {
+            NSString *full = [bundle stringByAppendingPathComponent:rel];
+            char md[64], sh[64];
+            ff_hash_file(full.UTF8String, md, sh);
+            fflog([NSString stringWithFormat:@"HASHFILE %@ md5=%s sha1=%s", rel, md, sh]);
+            if (in72) {
+                if (!strncmp(md, in72, 32)) fflog([NSString stringWithFormat:@"HASHMATCH %@ md5-part", rel]);
+                if (!strncmp(sh, in72 + 32, 40)) fflog([NSString stringWithFormat:@"HASHMATCH %@ sha1-part", rel]);
+            }
+        }
+        void *(*pdlsym)(void *, const char *) = orig_dlsym ? orig_dlsym : dlsym;
+        int (*pcsops)(pid_t, unsigned int, void *, size_t *) = (int (*)(pid_t, unsigned int, void *, size_t *))pdlsym(RTLD_DEFAULT, "csops");
+        if (pcsops) {
+            uint8_t cdh[64]; size_t sz = sizeof(cdh); memset(cdh, 0, sizeof(cdh));
+            int rr = pcsops(getpid(), 5, cdh, &sz);
+            fflog([NSString stringWithFormat:@"CSOPS cdhash rc=%d size=%zu hex=%@", rr, sz, ff_hexstr(cdh, sz < 64 ? sz : 64)]);
+        } else {
+            fflog(@"CSOPS not found");
+        }
+    }
+}
+
+static const char *ff_img_of(const void *ptr, uintptr_t *offOut);
+static unsigned char *(*orig_CC_MD5)(const void *, CC_LONG, unsigned char *) = NULL;
+static unsigned char *my_CC_MD5(const void *data, CC_LONG len, unsigned char *md) {
+    void *ra = __builtin_return_address(0); uintptr_t off = 0;
+    if (!orig_CC_MD5) orig_CC_MD5 = (typeof(orig_CC_MD5))dlsym(RTLD_DEFAULT, "CC_MD5");
+    static const char *official = "com.dts.freefireth_98573T3W6L";
+    const char *showIn = NULL; char showBuf[192];
+    if (data && len > 0 && len < 160) {
+        memcpy(showBuf, data, len); showBuf[len] = 0; showIn = showBuf;
+        if (strstr(showBuf, "_CGBX93522Q") != NULL) {
+            fflog([NSString stringWithFormat:@"SPOOF MD5 '%s' -> '%s'", showBuf, official]);
+            data = official; len = (CC_LONG)strlen(official); showIn = official;
+        }
+    }
+    if (data && len > 0) {
+        uintptr_t o2 = 0;
+        if (ff_caller_unity(ra, &o2) && (o2 == 0x8f110f8 || o2 == 0x8f14ea4)) {
+            char hx[200] = {0}; size_t nn = len < 64 ? len : 64;
+            for (size_t i = 0; i < nn; i++) snprintf(hx + i * 2, 3, "%02x", ((const uint8_t *)data)[i]);
+            uintptr_t imgoff = 0; const char *img = ff_img_of(data, &imgoff);
+            fflog([NSString stringWithFormat:@"CCMD5IN off=0x%lx len=%u ptr=%p img=%s+0x%lx hex=%s", (unsigned long)o2, (unsigned)len, data, img, (unsigned long)imgoff, hx]);
+        }
+    }
+    unsigned char *r = orig_CC_MD5 ? orig_CC_MD5(data, len, md) : NULL;
+    static int cnt = 0;
+    if (!g_uf_base && ra) { Dl_info udi; if (dladdr(ra, &udi) && udi.dli_fbase && udi.dli_fname && strstr(udi.dli_fname, "UnityFramework")) g_uf_base = (uintptr_t)udi.dli_fbase; }
+    if (cnt < 1000 && ff_caller_unity(ra, &off)) {
+        cnt++;
+        char hex[65] = {0};
+        if (md) for (int i = 0; i < 16; i++) snprintf(hex + i*2, 3, "%02x", md[i]);
+        NSString *inp = @"?";
+        if (showIn) {
+            BOOL pr = YES; for (size_t i = 0; showIn[i]; i++) if ((unsigned char)showIn[i] < 32 || (unsigned char)showIn[i] > 126) { pr = NO; break; }
+            if (strlen(showIn) <= 96 && pr) inp = [NSString stringWithFormat:@"'%s'", showIn];
+            else if (len <= 200) inp = ff_hexstr((const uint8_t *)data, len);
+            else inp = [NSString stringWithFormat:@"<len=%u>", (unsigned)len];
+        }
+        ff_probe_log(@"CC_MD5", ra, [NSString stringWithFormat:@"in=%@ out=%s", inp, hex]);
+        if (off == 0x91b3284 || off == 0x91b422c) { ff_scan_h_fast(off == 0x91b3284 ? "HMD5_TEAM" : "HMD5_PATH", g_json_hint, (uintptr_t)ra); }
+        if (off == 0x91b3284) { ff_kick_hunt("HMD5", 30); }
+        if ((off == 0x91b3284 || off == 0x91b422c) && cnt < 15) {
+            ff_log_stack([NSString stringWithFormat:@"CC_MD5 off=0x%lx", (unsigned long)off]);
+        }
+        if (off == 0x9348d18) {
+            static int c72 = 0;
+            if (c72 < 4) {
+                c72++;
+                ff_diag_bundle_hashes(showIn && len == 72 ? showIn : NULL);
+                ff_log_stack([NSString stringWithFormat:@"CC_MD5 72hex#%d", c72]);
+                if (data) {
+                    uintptr_t a = (uintptr_t)data;
+                    uintptr_t pg = a & ~(uintptr_t)0xFFF;
+                    size_t loff = (size_t)(a - pg);
+                    size_t wstart = loff > 80 ? loff - 80 : 0;
+                    size_t wend = loff + (size_t)len + 80;
+                    if (wend > 4096) wend = 4096;
+                    if (wend > loff + (size_t)len) {
+                        const uint8_t *w = (const uint8_t *)(pg + wstart);
+                        size_t wl = wend - wstart, pos2 = 0;
+                        while (pos2 < wl) {
+                            size_t ch = wl - pos2 > 180 ? 180 : wl - pos2;
+                            fflog([NSString stringWithFormat:@"MD5WIN loff=%zu [%zu+%zu/%zu] %@", loff, pos2, ch, wl, ff_hexstr(w + pos2, ch)]);
+                            pos2 += ch;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return r;
+}
+
+static unsigned char *(*orig_CC_SHA1)(const void *, CC_LONG, unsigned char *) = NULL;
+static unsigned char *my_CC_SHA1(const void *data, CC_LONG len, unsigned char *md) {
+    void *ra = __builtin_return_address(0); uintptr_t off = 0;
+    if (!orig_CC_SHA1) orig_CC_SHA1 = (typeof(orig_CC_SHA1))dlsym(RTLD_DEFAULT, "CC_SHA1");
+    unsigned char *r = orig_CC_SHA1 ? orig_CC_SHA1(data, len, md) : NULL;
+    static int cnt = 0;
+    if (cnt < 100 && ff_caller_unity(ra, &off)) {
+        cnt++;
+        char hex[65] = {0};
+        if (md) for (int i = 0; i < 20; i++) snprintf(hex + i*2, 3, "%02x", md[i]);
+        ff_probe_log(@"CC_SHA1", ra, [NSString stringWithFormat:@"len=%u out=%s", (unsigned)len, hex]);
+    }
+    return r;
+}
+
+static unsigned char *(*orig_CC_SHA256)(const void *, CC_LONG, unsigned char *) = NULL;
 static unsigned char *my_CC_SHA256(const void *data, CC_LONG len, unsigned char *md) {
     void *ra = __builtin_return_address(0); uintptr_t off = 0;
     if (!orig_CC_SHA256) orig_CC_SHA256 = (typeof(orig_CC_SHA256))dlsym(RTLD_DEFAULT, "CC_SHA256");
