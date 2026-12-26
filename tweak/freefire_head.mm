@@ -266,10 +266,55 @@ static void ff_sanitize_plain(uint8_t *p, int32_t n) {
     }
 }
 
+static void *(*p_object_get_class)(void *) = NULL;
+static void *(*p_class_get_fields)(void *, void **) = NULL;
+static const char *(*p_field_get_name)(const void *) = NULL;
+static size_t (*p_field_get_offset)(const void *) = NULL;
+static void *(*p_field_get_type)(const void *) = NULL;
+static char *(*p_type_get_name)(const void *) = NULL;
+static void ff_dump_rmt(void *self) {
+    if (!self || !g_unity) return;
+    static void *seen[4]; static int ns = 0;
+    for (int i = 0; i < ns; i++) if (seen[i] == self) return;
+    if (ns >= 4) return;
+    seen[ns++] = self;
+    if (!p_object_get_class) p_object_get_class = (void *(*)(void *))dlsym(g_unity, "il2cpp_object_get_class");
+    if (!p_class_get_fields) p_class_get_fields = (void *(*)(void *, void **))dlsym(g_unity, "il2cpp_class_get_fields");
+    if (!p_field_get_name) p_field_get_name = (const char *(*)(const void *))dlsym(g_unity, "il2cpp_field_get_name");
+    if (!p_field_get_offset) p_field_get_offset = (size_t (*)(const void *))dlsym(g_unity, "il2cpp_field_get_offset");
+    if (!p_field_get_type) p_field_get_type = (void *(*)(const void *))dlsym(g_unity, "il2cpp_field_get_type");
+    if (!p_type_get_name) p_type_get_name = (char *(*)(const void *))dlsym(g_unity, "il2cpp_type_get_name");
+    void *kls = p_object_get_class ? p_object_get_class(self) : NULL;
+    const char *kname = (kls && p_class_get_name) ? p_class_get_name(kls) : "?";
+    fflog([NSString stringWithFormat:@"RMT cls=%s self=%p", kname, self]);
+    if (!kls || !p_class_get_fields || !p_field_get_name || !p_field_get_offset) return;
+    void *it = NULL, *f = NULL; int n = 0;
+    while ((f = p_class_get_fields(kls, &it)) && n < 120) {
+        n++;
+        const char *fn = p_field_get_name(f); size_t fo = p_field_get_offset(f);
+        const char *tn = "?";
+        if (p_field_get_type && p_type_get_name) { char *t = p_type_get_name(p_field_get_type(f)); if (t) tn = t; }
+        if (strstr(fn, "key") || strstr(fn, "Key") || strstr(fn, "IV") || strstr(fn, "Iv") || strstr(fn, "exp") || strstr(fn, "Exp") || strstr(fn, "key") || strstr(fn, "Index")) {
+            fflog([NSString stringWithFormat:@"RMTFIELD %s off=0x%zx type=%s", fn, fo, tn]);
+            if (strstr(tn, "Byte[]") || strstr(tn, "Int32[]") || strstr(tn, "UInt32[]")) {
+                void *arr = *(void **)((uint8_t *)self + fo);
+                if (arr) {
+                    int32_t l = p_array_length ? p_array_length(arr) : 0;
+                    if (l > 0 && l <= 256) {
+                        int bytes = (strstr(tn, "Byte[]") ? l : l * 4);
+                        if (bytes <= 1024) ff_dump_bytes([NSString stringWithFormat:@"RMTARR %s len=%d", fn, l], (uint8_t *)arr + 0x20, bytes);
+                    }
+                }
+            }
+        }
+    }
+}
+
 static int g_tf_id = 0, g_tb_id = 0, g_tf_logs = 0, g_tb_logs = 0;
 
 static void *ff_hook_TF(void *self, void *inputBuffer, int32_t inputOffset, int32_t inputCount, void *method) {
     int id = ++g_tf_id;
+    ff_dump_rmt(self);
     uint8_t *inPtr = nullptr; int32_t inLen = 0;
     if (inputBuffer) {
         int32_t alen = *(int32_t *)((uint8_t *)inputBuffer + 0x18);
@@ -308,6 +353,7 @@ static void *ff_hook_TF(void *self, void *inputBuffer, int32_t inputOffset, int3
 
 static int32_t ff_hook_TB(void *self, void *inputBuffer, int32_t inputOffset, int32_t inputCount, void *outputBuffer, int32_t outputOffset, void *method) {
     int id = ++g_tb_id;
+    ff_dump_rmt(self);
     uint8_t *inPtr = nullptr; int32_t inLen = 0;
     if (inputBuffer) {
         int32_t alen = *(int32_t *)((uint8_t *)inputBuffer + 0x18);
