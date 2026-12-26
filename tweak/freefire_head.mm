@@ -2812,7 +2812,6 @@ __attribute__((constructor)) static void setup(void) {
     g_t0 = time(NULL);
     setup_swizzles();
     { pthread_t ot; if (pthread_create(&ot, NULL, ff_orig_restore_thread, NULL) == 0) pthread_detach(ot); }
-    { pthread_t pt; if (pthread_create(&pt, NULL, ff_patchbl_thread, NULL) == 0) pthread_detach(pt); }
     pthread_t th;
     pthread_create(&th, nullptr, init_thread, nullptr);
     pthread_detach(th);
